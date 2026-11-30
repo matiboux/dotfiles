@@ -283,6 +283,9 @@ cp "${TEMPLATE_PATH}/.devcontainer/"*.* "${WORKING_DIR}/.devcontainer/"
 mkdir -p "${WORKING_DIR}/.github/"
 cp "${TEMPLATE_PATH}/.github/dependabot.yml" "${WORKING_DIR}/.github/"
 
+mkdir -p "${WORKING_DIR}/.github/actions/setup-node/"
+cp "${TEMPLATE_PATH}/.github/actions/setup-node/action.yml" "${WORKING_DIR}/.github/actions/setup-node/"
+
 mkdir -p "${WORKING_DIR}/.github/workflows/"
 cp "${TEMPLATE_PATH}/.github/workflows/"*.* "${WORKING_DIR}/.github/workflows/"
 
