@@ -124,7 +124,7 @@ fi
 # List branches to delete, one "<kind> <branch>" per line (kind: synced or gone)
 candidates=''
 current_kind=''
-branches="$(git_repo for-each-ref --format='%(refname:short) %(upstream)' refs/heads/)"
+branches="$(git_repo for-each-ref --format='%(refname:lstrip=2) %(upstream)' refs/heads/)"
 
 while read -r branch upstream; do
 	[ -z "${branch}" ] && continue
@@ -259,7 +259,7 @@ fi
 primary_branch=''
 for branch in ${PRIMARY_BRANCHES}; do
 	if git_repo show-ref --verify --quiet "refs/heads/${branch}" \
-	|| git_repo for-each-ref --format='%(refname:short)' refs/remotes/ | grep -q "^[^/]*/${branch}$"; then
+	|| git_repo for-each-ref --format='%(refname:lstrip=2)' refs/remotes/ | grep -q "^[^/]*/${branch}$"; then
 		primary_branch="${branch}"
 		break
 	fi
