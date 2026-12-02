@@ -35,6 +35,19 @@ path_key() {
 	printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'
 }
 
+# Reclaim a directory (recursively) if it ended up owned by someone else
+# (typically root, created by a container or by docker itself). Tries a
+# non-interactive sudo first, then a throwaway container; never fails.
+# Args: directory in $1
+fix_owner() {
+	[ -O "$1" ] && ! find "$1" ! -user "$(id -u)" -print -quit 2>/dev/null | grep -q . && return 0
+	fo_ids="$(id -u):$(id -g)"
+	sudo -n chown -R "$fo_ids" "$1" 2>/dev/null && return 0
+	"$REAL_DOCKER" run --rm -v "$1:/fix" alpine chown -R "$fo_ids" /fix >/dev/null 2>&1 || \
+		echo "docker-devcontainer-wrapper: could not fix ownership of $1" >&2
+	return 0
+}
+
 # ---------- Tool: Claude Code (vscode extension) ----------
 
 CLAUDE_HOST_DIR="$HOME/.claude"        # your already-logged-in config
@@ -97,6 +110,7 @@ setup_claude_project() {
 	scp_dir="${CLAUDE_HOST_DIR}/projects/$(path_key "$scp_real")"
 	# Create as the user, otherwise docker would create a root-owned dir
 	mkdir -p "$scp_dir" || return 0
+	fix_owner "$scp_dir"
 	add_volume "${scp_dir}:${CLAUDE_CONTAINER_DIR}/projects/$(path_key "$WORKSPACE_TARGET")"
 	# Project profile (.claude/settings.local.json -> absolute store path)
 	mount_claude_profile "${scp_real}/.claude/settings.local.json"
