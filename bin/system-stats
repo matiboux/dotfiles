@@ -239,14 +239,13 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 		f'{bold(socket.gethostname())}  {dim("up")} {human_duration(uptime)}  '
 		f'{dim("load")} {c(load_color, f"{load[0]:.2f}")} {load[1]:.2f} {load[2]:.2f} '
 		f'{dim(f"({ncpu} cores)")}  {dim(time.strftime("%H:%M:%S"))}')
-	lines.append('')
 
 	# CPU
 	total = cpu['cpu']
 	color = level_color(total['total'], CPU_THRESHOLDS)
 	lines.append(
-		f'{bold("CPU ")} {bar([(total["total"] / 100, color)])} '
-		f'{c(color, f"{total["total"]:5.1f}%")}   '
+		f'{bold("CPU ")} {bar([(total["total"] / 100, color)])}'
+		f'{c(color, f"{total["total"]:5.1f}%")}  '
 		f'{dim("user")} {total["user"]:.1f}%  {dim("sys")} {total["system"]:.1f}%  '
 		f'{dim("iowait")} {total["iowait"]:.1f}%  {dim("steal")} {total["steal"]:.1f}%')
 	core_pcts = [cpu[k]['total'] for k in cores if k in cpu]
@@ -263,7 +262,7 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 			if not core:
 				continue
 			cc = level_color(core['total'], CPU_THRESHOLDS)
-			lines.append(f'  {dim(f"#{i:<2}")} {bar([(core["total"] / 100, cc)], 20)} {c(cc, f"{core["total"]:5.1f}%")}')
+			lines.append(f'  {dim(f"#{i:<2}")} {bar([(core["total"] / 100, cc)], 20)}{c(cc, f"{core["total"]:5.1f}%")}')
 
 	# Memory
 	total_mem = mem['MemTotal']
@@ -275,8 +274,8 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 	used_pct = 100 * used / total_mem
 	mc = level_color(100 * (total_mem - available) / total_mem, MEM_THRESHOLDS)
 	lines.append(
-		f'{bold("MEM ")} {bar([(used / total_mem, mc), (buffers / total_mem, "34"), (cache / total_mem, "36")])} '
-		f'{c(mc, f"{used_pct:5.1f}%")}   '
+		f'{bold("MEM ")} {bar([(used / total_mem, mc), (buffers / total_mem, "34"), (cache / total_mem, "36")])}'
+		f'{c(mc, f"{used_pct:5.1f}%")}  '
 		f'{c(mc, human(used))}{dim("/")}{human(total_mem)} {dim("used,")} {human(cache)} {dim("cache")}')
 	if args.verbose >= 1:
 		lines.append(
@@ -284,12 +283,12 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 			f'{c("36", "━")} {dim("cache")} {human(cache)}   {dim("━ free")} {human(free)}   '
 			f'{dim("available")} {human(available)}')
 	swap_total = mem.get('SwapTotal', 0)
-	if swap_total:
+	if swap_total and args.verbose >= 1:
 		swap_used = swap_total - mem.get('SwapFree', 0)
 		sp = 100 * swap_used / swap_total
 		sc = level_color(sp, MEM_THRESHOLDS)
 		lines.append(
-			f'{bold("SWAP")} {bar([(sp / 100, sc)])} {c(sc, f"{sp:5.1f}%")}   '
+			f'{bold("SWAP")} {bar([(sp / 100, sc)])}{c(sc, f"{sp:5.1f}%")}  '
 			f'{human(swap_used)}{dim("/")}{human(swap_total)}')
 
 	# Processes
