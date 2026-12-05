@@ -250,11 +250,10 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 		f'{dim("iowait")} {total["iowait"]:.1f}%  {dim("steal")} {total["steal"]:.1f}%')
 	core_pcts = [cpu[k]['total'] for k in cores if k in cpu]
 	if args.verbose >= 1 and core_pcts:
-		busiest = max(range(len(core_pcts)), key=lambda i: core_pcts[i])
 		busy = sum(1 for p in core_pcts if p >= CPU_THRESHOLDS[1])
 		lines.append(
 			f'     {dim("cores")} {dim("lowest")} {min(core_pcts):.0f}%  {dim("avg")} {sum(core_pcts) / len(core_pcts):.0f}%  '
-			f'{dim("highest")} {max(core_pcts):.0f}% {dim(f"(#{busiest})")}  '
+			f'{dim("highest")} {max(core_pcts):.0f}%  '
 			f'{dim("busy")} {busy}/{ncpu} {dim(f"(>={CPU_THRESHOLDS[1]}%)")}')
 	if args.cores or args.verbose >= 2:
 		for i in range(ncpu):
