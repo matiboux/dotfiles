@@ -239,9 +239,9 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 	load = os.getloadavg()
 	load_color = level_color(100 * load[0] / ncpu, CPU_THRESHOLDS)
 	lines.append(
-		f'{bold(socket.gethostname())}  {dim("up")} {human_duration(uptime)}  '
+		f'{bold(socket.gethostname())}  {dim(time.strftime("%H:%M:%S"))}  {dim("up")} {human_duration(uptime)}  '
 		f'{dim("load")} {c(load_color, f"{load[0]:.2f}")} {load[1]:.2f} {load[2]:.2f} '
-		f'{dim(f"({ncpu} cores)")}  {dim(time.strftime("%H:%M:%S"))}')
+		f'{dim(f"({ncpu} cores)")}')
 
 	# CPU
 	total = cpu['cpu']
