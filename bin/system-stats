@@ -2,28 +2,36 @@
 # Show a readable system overview: a mix of top, htop and docker stats.
 # Linux only (reads /proc). Python 3.12+, standard library only.
 #
-# Usage: system-stats [-h|--help] [-w|--watch [SEC]] [-n COUNT] [-s cpu|mem]
-#                     [-c|--cores] [--no-docker] [--no-color]
+# Usage: system-stats [-h|--help] [-v|-vv] [-w|--watch [SEC]] [-n COUNT]
+#                     [-s cpu|mem] [-c|--cores] [--no-docker] [--no-color]
 #
 # Sections:
 # - Header: host, uptime, load average (relative to the number of cores).
-# - CPU: total usage bar, with the user / system / iowait / steal split,
-#   and optionally one bar per core (--cores).
+# - CPU: total usage bar, with the user / system / iowait / steal split.
 # - Memory: stacked bar split in used, buffers, cache and free, plus swap.
 #   "Used" excludes the reclaimable cache, like htop does.
-# - Processes: the COUNT heaviest processes by CPU (or memory), with the ones
-#   using a lot of resources highlighted (yellow = high, red = very high).
-#   CPU % is per core like top (100% = one full core).
-# - Docker: running containers with CPU, memory and network I/O, when docker
-#   is installed and reachable.
+# - Processes: only the ones with a real impact (above a CPU or memory
+#   threshold), heaviest first, at most COUNT. Yellow = high, red = very high.
+#   CPU % is per core like top: 100% = one full core, and a machine with 12
+#   cores tops at 1200%.
+# - Docker: running containers above the same thresholds, with CPU, memory
+#   and network I/O, when docker is installed and reachable (same CPU % scale).
+#
+# Verbosity lowers the thresholds (CPU % of a core / memory %) and raises the
+# default COUNT:
+# - default: processes above 25% CPU or 5% memory, 6 lines.
+# - -v: above 5% CPU or 2% memory, 12 lines. Adds a CPU line (lowest, average,
+#   highest core, busy cores) and the memory details line (cache, buffers...).
+# - -vv: above 1% CPU or 0.5% memory, 25 lines. Adds one bar per core.
 #
 # Options:
 # - -h, --help: show usage.
 # - -w, --watch [SEC]: refresh continuously every SEC seconds (default: 2).
 #   Without it, the CPU usage is sampled once over about one second.
-# - -n, --count COUNT: number of processes to list (default: 8).
+# - -v, --verbose: more details and lower thresholds, repeat for even more (-vv).
+# - -n, --count COUNT: max number of processes to list (default: depends on -v).
 # - -s, --sort cpu|mem: sort the processes by CPU or memory (default: cpu).
-# - -c, --cores: show the usage of each CPU core.
+# - -c, --cores: show the usage of each CPU core (implied by -vv).
 # - --no-docker: do not show the docker section.
 # - --no-color: disable colors (also disabled when NO_COLOR is set or when
 #   the output is not a terminal).
@@ -43,6 +51,9 @@ CPU_THRESHOLDS = (50, 80)   # usage of the whole CPU or of a core
 PROC_CPU_THRESHOLDS = (50, 100)  # per process, 100 = one full core
 MEM_THRESHOLDS = (70, 90)   # usage of the memory or swap
 PROC_MEM_THRESHOLDS = (10, 25)  # per process, % of total memory
+
+# Impact thresholds by verbosity: (min CPU % of a core, min memory %, max lines).
+IMPACT_LEVELS = [(25, 5, 6), (5, 2, 12), (1, 0.5, 25)]
 
 PAGE_SIZE = os.sysconf('SC_PAGE_SIZE')
 CLK_TCK = os.sysconf('SC_CLK_TCK')
@@ -94,9 +105,9 @@ def bar(segments, width=30):
 	for fraction, color in segments:
 		n = min(width - used, int(round(fraction * width)))
 		if n > 0:
-			out += c(color, '█' * n)
+			out += c(color, '━' * n)
 			used += n
-	return out + dim('░' * (width - used))
+	return out + dim('─' * (width - used))
 
 
 # ---------------------------------------------------------------- sampling
@@ -238,7 +249,15 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 		f'{c(color, f"{total["total"]:5.1f}%")}   '
 		f'{dim("user")} {total["user"]:.1f}%  {dim("sys")} {total["system"]:.1f}%  '
 		f'{dim("iowait")} {total["iowait"]:.1f}%  {dim("steal")} {total["steal"]:.1f}%')
-	if args.cores:
+	core_pcts = [cpu[k]['total'] for k in cores if k in cpu]
+	if args.verbose >= 1 and core_pcts:
+		busiest = max(range(len(core_pcts)), key=lambda i: core_pcts[i])
+		busy = sum(1 for p in core_pcts if p >= CPU_THRESHOLDS[1])
+		lines.append(
+			f'     {dim("cores")} {dim("lowest")} {min(core_pcts):.0f}%  {dim("avg")} {sum(core_pcts) / len(core_pcts):.0f}%  '
+			f'{dim("highest")} {max(core_pcts):.0f}% {dim(f"(#{busiest})")}  '
+			f'{dim("busy")} {busy}/{ncpu} {dim(f"(>={CPU_THRESHOLDS[1]}%)")}')
+	if args.cores or args.verbose >= 2:
 		for i in range(ncpu):
 			core = cpu.get(f'cpu{i}')
 			if not core:
@@ -258,11 +277,12 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 	lines.append(
 		f'{bold("MEM ")} {bar([(used / total_mem, mc), (buffers / total_mem, "34"), (cache / total_mem, "36")])} '
 		f'{c(mc, f"{used_pct:5.1f}%")}   '
-		f'{c(mc, human(used))}{dim("/")}{human(total_mem)} {dim("used")}')
-	lines.append(
-		f'     {c(mc, "█")} {dim("used")} {human(used)}   {c("34", "█")} {dim("buffers")} {human(buffers)}   '
-		f'{c("36", "█")} {dim("cache")} {human(cache)}   {dim("░ free")} {human(free)}   '
-		f'{dim("available")} {human(available)}')
+		f'{c(mc, human(used))}{dim("/")}{human(total_mem)} {dim("used,")} {human(cache)} {dim("cache")}')
+	if args.verbose >= 1:
+		lines.append(
+			f'     {c(mc, "━")} {dim("used")} {human(used)}   {c("34", "━")} {dim("buffers")} {human(buffers)}   '
+			f'{c("36", "━")} {dim("cache")} {human(cache)}   {dim("━ free")} {human(free)}   '
+			f'{dim("available")} {human(available)}')
 	swap_total = mem.get('SwapTotal', 0)
 	if swap_total:
 		swap_used = swap_total - mem.get('SwapFree', 0)
@@ -275,17 +295,26 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 	# Processes
 	lines.append('')
 	key_name = 'memory' if args.sort == 'mem' else 'CPU'
-	lines.append(bold(f'Top processes by {key_name}'))
+	min_cpu, min_mem, default_count = IMPACT_LEVELS[min(args.verbose, 2)]
+	count = args.count or default_count
+	lines.append(
+		bold(f'Heavy processes by {key_name}') +
+		dim(f'  (CPU 100% = 1 core, machine = {100 * ncpu}%; shown: >{min_cpu:g}% CPU or >{min_mem:g}% mem)'))
 	rows = []
 	for pid, (ticks, rss, name, cmd, uid) in procs_after.items():
 		old = procs_before.get(pid)
 		cpu_p = 100 * (ticks - old[0]) / CLK_TCK / elapsed if old else 0.0
 		rows.append((cpu_p, 100 * rss / total_mem, pid, rss, uid, cmd))
 	rows.sort(key=(lambda r: r[1]) if args.sort == 'mem' else (lambda r: r[0]), reverse=True)
-	lines.append(dim(f'{"PID":>7} {"USER":<10} {"CPU%":>6} {"MEM%":>6} {"RES":>7}  COMMAND'))
+	heavy = [r for r in rows if r[0] >= min_cpu or r[1] >= min_mem]
+	hidden = len(heavy) - min(len(heavy), count)
+	if not heavy:
+		lines.append(dim('  none: no process above the thresholds'))
+	else:
+		lines.append(dim(f'{"PID":>7} {"USER":<10} {"CPU%":>6} {"MEM%":>6} {"RES":>7}  COMMAND'))
 	width = shutil.get_terminal_size((100, 24)).columns
 	cmd_width = max(20, width - 42)
-	for cpu_p, mem_p, pid, rss, uid, cmd in rows[:args.count]:
+	for cpu_p, mem_p, pid, rss, uid, cmd in heavy[:count]:
 		try:
 			user = pwd.getpwuid(uid).pw_name
 		except KeyError:
@@ -298,11 +327,14 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 		mem_txt = c(mcc if mcc != '32' else '0', f'{mem_p:6.1f}')
 		marker = c('1;31' if '31' in (cc, mcc) else '1;33', '▲') if hot else ' '
 		lines.append(f'{pid:>7} {user[:10]:<10} {cpu_txt} {mem_txt} {human(rss):>7} {marker}{bold(cmd) if hot else cmd}')
+	if hidden > 0:
+		lines.append(dim(f'  +{hidden} more above thresholds (-n or -v to show)'))
 
 	# Docker
 	if docker.available:
 		lines.append('')
-		lines.append(bold('Docker containers'))
+		lines.append(bold('Docker containers') + dim(
+			f'  (CPU 100% = 1 core; shown: >{min_cpu:g}% CPU or >{min_mem:g}% mem)'))
 		if docker.rows is None:
 			lines.append(dim('  loading…'))
 		elif docker.error:
@@ -310,8 +342,13 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 		elif not docker.rows:
 			lines.append(dim('  no running container'))
 		else:
-			lines.append(dim(f'{"NAME":<28} {"CPU%":>7} {"MEM%":>6}  {"MEMORY":<20} NET I/O'))
-			for name, cpu_p, mem_usage, mem_p, net in sorted(docker.rows, key=lambda r: pct(r[1]), reverse=True):
+			shown = [r for r in docker.rows if pct(r[1]) >= min_cpu or pct(r[3]) >= min_mem]
+			shown.sort(key=(lambda r: pct(r[3])) if args.sort == 'mem' else (lambda r: pct(r[1])), reverse=True)
+			if not shown:
+				lines.append(dim(f'  none above the thresholds ({len(docker.rows)} running)'))
+			else:
+				lines.append(dim(f'{"NAME":<28} {"CPU%":>7} {"MEM%":>6}  {"MEMORY":<20} NET I/O'))
+			for name, cpu_p, mem_usage, mem_p, net in shown[:count]:
 				cc = level_color(pct(cpu_p), PROC_CPU_THRESHOLDS)
 				mcc = level_color(pct(mem_p), PROC_MEM_THRESHOLDS)
 				hot = cc != '32' or mcc != '32'
@@ -320,6 +357,8 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 				mem_txt = c(mcc if mcc != '32' else '0', f'{pct(mem_p):5.1f}%')
 				lines.append(f'{bold(name) if hot else name:<{28 + (len(bold(name)) - len(name) if hot else 0)}} '
 				             f'{cpu_txt} {mem_txt}  {mem_usage:<20} {net}')
+			if len(shown) > count or len(docker.rows) > len(shown):
+				lines.append(dim(f'  +{len(docker.rows) - min(len(shown), count)} more below thresholds or limit (-v to show)'))
 
 	return '\n'.join(lines)
 
@@ -342,7 +381,9 @@ def main():
 		prog='system-stats', description='Readable mix of top, htop and docker stats.')
 	parser.add_argument('-w', '--watch', nargs='?', const=2.0, type=float, metavar='SEC',
 	                    help='refresh every SEC seconds (default: 2)')
-	parser.add_argument('-n', '--count', type=int, default=8, help='number of processes (default: 8)')
+	parser.add_argument('-v', '--verbose', action='count', default=0,
+	                    help='more details and lower thresholds (-vv for even more)')
+	parser.add_argument('-n', '--count', type=int, default=0, help='max number of processes (default: depends on -v)')
 	parser.add_argument('-s', '--sort', choices=('cpu', 'mem'), default='cpu')
 	parser.add_argument('-c', '--cores', action='store_true', help='show each CPU core')
 	parser.add_argument('--no-docker', action='store_true')
