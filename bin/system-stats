@@ -303,8 +303,8 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 	min_cpu, min_mem, default_count = IMPACT_LEVELS[min(args.verbose, 2)]
 	count = args.count or default_count
 	lines.append(
-		bold(f'Heavy processes by {key_name}') + (dim(' (auto: memory under pressure)') if by_mem and args.sort == 'auto' else '') +
-		dim(f'  (CPU 100% = 1 core, machine = {100 * ncpu}%; shown: >{min_cpu:g}% CPU or >{min_mem:g}% mem)'))
+		bold('Heavy processes') + dim(f' by {key_name}' + (' (auto: memory under pressure)' if by_mem and args.sort == 'auto' else '') +
+		f'  (CPU 100% = 1 core of {ncpu})  (shown: >{min_cpu:g}% CPU or >{min_mem:g}% mem)'))
 	rows = []
 	for pid, (ticks, rss, name, cmd, uid) in procs_after.items():
 		old = procs_before.get(pid)
@@ -339,7 +339,7 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 	if docker.available:
 		lines.append('')
 		lines.append(bold('Docker containers') + dim(
-			f'  (CPU 100% = 1 core; shown: >{min_cpu:g}% CPU or >{min_mem:g}% mem)'))
+			f'  (CPU 100% = 1 core of {ncpu})  (shown: >{min_cpu:g}% CPU or >{min_mem:g}% mem)'))
 		if docker.rows is None:
 			lines.append(dim('  loading…'))
 		elif docker.error:
