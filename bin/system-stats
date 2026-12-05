@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+# Show a readable system overview: a mix of top, htop and docker stats.
+# Linux only (reads /proc). Python 3.12+, standard library only.
+#
+# Usage: system-stats [-h|--help] [-w|--watch [SEC]] [-n COUNT] [-s cpu|mem]
+#                     [-c|--cores] [--no-docker] [--no-color]
+#
+# Sections:
+# - Header: host, uptime, load average (relative to the number of cores).
+# - CPU: total usage bar, with the user / system / iowait / steal split,
+#   and optionally one bar per core (--cores).
+# - Memory: stacked bar split in used, buffers, cache and free, plus swap.
+#   "Used" excludes the reclaimable cache, like htop does.
+# - Processes: the COUNT heaviest processes by CPU (or memory), with the ones
+#   using a lot of resources highlighted (yellow = high, red = very high).
+#   CPU % is per core like top (100% = one full core).
+# - Docker: running containers with CPU, memory and network I/O, when docker
+#   is installed and reachable.
+#
+# Options:
+# - -h, --help: show usage.
+# - -w, --watch [SEC]: refresh continuously every SEC seconds (default: 2).
+#   Without it, the CPU usage is sampled once over about one second.
+# - -n, --count COUNT: number of processes to list (default: 8).
+# - -s, --sort cpu|mem: sort the processes by CPU or memory (default: cpu).
+# - -c, --cores: show the usage of each CPU core.
+# - --no-docker: do not show the docker section.
+# - --no-color: disable colors (also disabled when NO_COLOR is set or when
+#   the output is not a terminal).
+
+import argparse
+import os
+import pwd
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+# Highlight thresholds: (warning, critical), in %.
+CPU_THRESHOLDS = (50, 80)   # usage of the whole CPU or of a core
+PROC_CPU_THRESHOLDS = (50, 100)  # per process, 100 = one full core
+MEM_THRESHOLDS = (70, 90)   # usage of the memory or swap
+PROC_MEM_THRESHOLDS = (10, 25)  # per process, % of total memory
+
+PAGE_SIZE = os.sysconf('SC_PAGE_SIZE')
+CLK_TCK = os.sysconf('SC_CLK_TCK')
+
+use_color = False
+
+
+def c(code, text):
+	return f'\033[{code}m{text}\033[0m' if use_color else str(text)
+
+
+def bold(t): return c('1', t)
+def dim(t): return c('2', t)
+
+
+def level_color(value, thresholds):
+	warn, crit = thresholds
+	if value >= crit:
+		return '31'  # red
+	if value >= warn:
+		return '33'  # yellow
+	return '32'  # green
+
+
+def human(num_bytes):
+	size = float(num_bytes)
+	for unit in ('B', 'K', 'M', 'G', 'T'):
+		if size < 1024 or unit == 'T':
+			return f'{size:.0f}{unit}' if unit == 'B' else f'{size:.1f}{unit}'
+		size /= 1024
+
+
+def human_duration(seconds):
+	seconds = int(seconds)
+	days, rest = divmod(seconds, 86400)
+	hours, rest = divmod(rest, 3600)
+	minutes = rest // 60
+	if days:
+		return f'{days}d {hours}h {minutes}m'
+	if hours:
+		return f'{hours}h {minutes}m'
+	return f'{minutes}m'
+
+
+def bar(segments, width=30):
+	"""segments: list of (fraction 0..1, color code). Rest is drawn empty."""
+	out = ''
+	used = 0
+	for fraction, color in segments:
+		n = min(width - used, int(round(fraction * width)))
+		if n > 0:
+			out += c(color, '█' * n)
+			used += n
+	return out + dim('░' * (width - used))
+
+
+# ---------------------------------------------------------------- sampling
+
+def read_cpu_times():
+	"""Return {name: [user, nice, system, idle, iowait, irq, softirq, steal]}."""
+	times = {}
+	with open('/proc/stat') as f:
+		for line in f:
+			if line.startswith('cpu'):
+				parts = line.split()
+				times[parts[0]] = [int(x) for x in parts[1:9]]
+	return times
+
+
+def read_procs():
+	"""Return {pid: (ticks, rss_bytes, name, cmdline, uid)}."""
+	procs = {}
+	for entry in os.listdir('/proc'):
+		if not entry.isdigit():
+			continue
+		try:
+			with open(f'/proc/{entry}/stat') as f:
+				stat = f.read()
+			# comm may contain spaces and parentheses: split on the last ')'
+			name = stat[stat.index('(') + 1:stat.rindex(')')]
+			fields = stat[stat.rindex(')') + 2:].split()
+			ticks = int(fields[11]) + int(fields[12])  # utime + stime
+			rss = int(fields[21]) * PAGE_SIZE
+			uid = os.stat(f'/proc/{entry}').st_uid
+			with open(f'/proc/{entry}/cmdline', 'rb') as f:
+				cmd = f.read().replace(b'\0', b' ').decode(errors='replace').strip()
+			procs[int(entry)] = (ticks, rss, name, cmd or f'[{name}]', uid)
+		except (OSError, ValueError, IndexError):
+			continue  # process gone or not readable
+	return procs
+
+
+def read_meminfo():
+	info = {}
+	with open('/proc/meminfo') as f:
+		for line in f:
+			key, value = line.split(':')
+			info[key] = int(value.split()[0]) * 1024
+	return info
+
+
+def cpu_percentages(before, after):
+	"""Return {name: dict of percentages} between two read_cpu_times()."""
+	result = {}
+	for name, new in after.items():
+		old = before.get(name)
+		if not old:
+			continue
+		delta = [n - o for n, o in zip(new, old)]
+		total = sum(delta) or 1
+		user, nice, system, idle, iowait, irq, softirq, steal = delta
+		result[name] = {
+			'total': 100 * (total - idle - iowait) / total,
+			'user': 100 * (user + nice) / total,
+			'system': 100 * (system + irq + softirq) / total,
+			'iowait': 100 * iowait / total,
+			'steal': 100 * steal / total,
+		}
+	return result
+
+
+# ------------------------------------------------------------------ docker
+
+class DockerStats:
+	"""Fetches `docker stats` in a background thread (it takes a few seconds)."""
+
+	FORMAT = '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}'
+
+	def __init__(self):
+		self.rows = None  # None = not fetched yet, [] = no container
+		self.error = None
+		self._running = False
+		self.available = shutil.which('docker') is not None
+
+	def refresh(self):
+		if not self.available or self._running:
+			return
+		self._running = True
+		threading.Thread(target=self._fetch, daemon=True).start()
+
+	def _fetch(self):
+		try:
+			out = subprocess.run(
+				['docker', 'stats', '--no-stream', '--format', self.FORMAT],
+				capture_output=True, text=True, timeout=20)
+			if out.returncode != 0:
+				self.error = out.stderr.strip().splitlines()[-1] if out.stderr.strip() else 'docker error'
+				self.rows = []
+			else:
+				self.error = None
+				self.rows = [line.split('\t') for line in out.stdout.splitlines() if line]
+		except (OSError, subprocess.TimeoutExpired):
+			self.error = 'docker unreachable'
+			self.rows = []
+		finally:
+			self._running = False
+
+	def wait(self, timeout=20):
+		deadline = time.time() + timeout
+		while self._running and time.time() < deadline:
+			time.sleep(0.05)
+
+
+def pct(text):
+	try:
+		return float(text.rstrip('%'))
+	except ValueError:
+		return 0.0
+
+
+# --------------------------------------------------------------- rendering
+
+def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
+	lines = []
+	ncpu = len(cores) or 1
+
+	# Header
+	with open('/proc/uptime') as f:
+		uptime = float(f.read().split()[0])
+	load = os.getloadavg()
+	load_color = level_color(100 * load[0] / ncpu, CPU_THRESHOLDS)
+	lines.append(
+		f'{bold(socket.gethostname())}  {dim("up")} {human_duration(uptime)}  '
+		f'{dim("load")} {c(load_color, f"{load[0]:.2f}")} {load[1]:.2f} {load[2]:.2f} '
+		f'{dim(f"({ncpu} cores)")}  {dim(time.strftime("%H:%M:%S"))}')
+	lines.append('')
+
+	# CPU
+	total = cpu['cpu']
+	color = level_color(total['total'], CPU_THRESHOLDS)
+	lines.append(
+		f'{bold("CPU ")} {bar([(total["total"] / 100, color)])} '
+		f'{c(color, f"{total["total"]:5.1f}%")}   '
+		f'{dim("user")} {total["user"]:.1f}%  {dim("sys")} {total["system"]:.1f}%  '
+		f'{dim("iowait")} {total["iowait"]:.1f}%  {dim("steal")} {total["steal"]:.1f}%')
+	if args.cores:
+		for i in range(ncpu):
+			core = cpu.get(f'cpu{i}')
+			if not core:
+				continue
+			cc = level_color(core['total'], CPU_THRESHOLDS)
+			lines.append(f'  {dim(f"#{i:<2}")} {bar([(core["total"] / 100, cc)], 20)} {c(cc, f"{core["total"]:5.1f}%")}')
+
+	# Memory
+	total_mem = mem['MemTotal']
+	free = mem['MemFree']
+	buffers = mem['Buffers']
+	cache = mem['Cached'] + mem.get('SReclaimable', 0) - mem.get('Shmem', 0)
+	available = mem.get('MemAvailable', free + buffers + cache)
+	used = max(0, total_mem - free - buffers - cache)
+	used_pct = 100 * used / total_mem
+	mc = level_color(100 * (total_mem - available) / total_mem, MEM_THRESHOLDS)
+	lines.append(
+		f'{bold("MEM ")} {bar([(used / total_mem, mc), (buffers / total_mem, "34"), (cache / total_mem, "36")])} '
+		f'{c(mc, f"{used_pct:5.1f}%")}   '
+		f'{c(mc, human(used))}{dim("/")}{human(total_mem)} {dim("used")}')
+	lines.append(
+		f'     {c(mc, "█")} {dim("used")} {human(used)}   {c("34", "█")} {dim("buffers")} {human(buffers)}   '
+		f'{c("36", "█")} {dim("cache")} {human(cache)}   {dim("░ free")} {human(free)}   '
+		f'{dim("available")} {human(available)}')
+	swap_total = mem.get('SwapTotal', 0)
+	if swap_total:
+		swap_used = swap_total - mem.get('SwapFree', 0)
+		sp = 100 * swap_used / swap_total
+		sc = level_color(sp, MEM_THRESHOLDS)
+		lines.append(
+			f'{bold("SWAP")} {bar([(sp / 100, sc)])} {c(sc, f"{sp:5.1f}%")}   '
+			f'{human(swap_used)}{dim("/")}{human(swap_total)}')
+
+	# Processes
+	lines.append('')
+	key_name = 'memory' if args.sort == 'mem' else 'CPU'
+	lines.append(bold(f'Top processes by {key_name}'))
+	rows = []
+	for pid, (ticks, rss, name, cmd, uid) in procs_after.items():
+		old = procs_before.get(pid)
+		cpu_p = 100 * (ticks - old[0]) / CLK_TCK / elapsed if old else 0.0
+		rows.append((cpu_p, 100 * rss / total_mem, pid, rss, uid, cmd))
+	rows.sort(key=(lambda r: r[1]) if args.sort == 'mem' else (lambda r: r[0]), reverse=True)
+	lines.append(dim(f'{"PID":>7} {"USER":<10} {"CPU%":>6} {"MEM%":>6} {"RES":>7}  COMMAND'))
+	width = shutil.get_terminal_size((100, 24)).columns
+	cmd_width = max(20, width - 42)
+	for cpu_p, mem_p, pid, rss, uid, cmd in rows[:args.count]:
+		try:
+			user = pwd.getpwuid(uid).pw_name
+		except KeyError:
+			user = str(uid)
+		cc = level_color(cpu_p, PROC_CPU_THRESHOLDS)
+		mcc = level_color(mem_p, PROC_MEM_THRESHOLDS)
+		hot = cc != '32' or mcc != '32'
+		cmd = cmd if len(cmd) <= cmd_width else cmd[:cmd_width - 1] + '…'
+		cpu_txt = c(cc if cc != '32' else '0', f'{cpu_p:6.1f}')
+		mem_txt = c(mcc if mcc != '32' else '0', f'{mem_p:6.1f}')
+		marker = c('1;31' if '31' in (cc, mcc) else '1;33', '▲') if hot else ' '
+		lines.append(f'{pid:>7} {user[:10]:<10} {cpu_txt} {mem_txt} {human(rss):>7} {marker}{bold(cmd) if hot else cmd}')
+
+	# Docker
+	if docker.available:
+		lines.append('')
+		lines.append(bold('Docker containers'))
+		if docker.rows is None:
+			lines.append(dim('  loading…'))
+		elif docker.error:
+			lines.append(dim(f'  unavailable: {docker.error}'))
+		elif not docker.rows:
+			lines.append(dim('  no running container'))
+		else:
+			lines.append(dim(f'{"NAME":<28} {"CPU%":>7} {"MEM%":>6}  {"MEMORY":<20} NET I/O'))
+			for name, cpu_p, mem_usage, mem_p, net in sorted(docker.rows, key=lambda r: pct(r[1]), reverse=True):
+				cc = level_color(pct(cpu_p), PROC_CPU_THRESHOLDS)
+				mcc = level_color(pct(mem_p), PROC_MEM_THRESHOLDS)
+				hot = cc != '32' or mcc != '32'
+				name = name if len(name) <= 28 else name[:27] + '…'
+				cpu_txt = c(cc if cc != '32' else '0', f'{pct(cpu_p):6.1f}%')
+				mem_txt = c(mcc if mcc != '32' else '0', f'{pct(mem_p):5.1f}%')
+				lines.append(f'{bold(name) if hot else name:<{28 + (len(bold(name)) - len(name) if hot else 0)}} '
+				             f'{cpu_txt} {mem_txt}  {mem_usage:<20} {net}')
+
+	return '\n'.join(lines)
+
+
+def sample(interval):
+	"""Sample over `interval` seconds, return everything needed to render."""
+	cpu_before, procs_before = read_cpu_times(), read_procs()
+	t0 = time.monotonic()
+	time.sleep(interval)
+	cpu_after, procs_after = read_cpu_times(), read_procs()
+	elapsed = time.monotonic() - t0
+	cores = [k for k in cpu_after if k != 'cpu']
+	return (cpu_percentages(cpu_before, cpu_after), cores, read_meminfo(),
+	        procs_before, procs_after, elapsed)
+
+
+def main():
+	global use_color
+	parser = argparse.ArgumentParser(
+		prog='system-stats', description='Readable mix of top, htop and docker stats.')
+	parser.add_argument('-w', '--watch', nargs='?', const=2.0, type=float, metavar='SEC',
+	                    help='refresh every SEC seconds (default: 2)')
+	parser.add_argument('-n', '--count', type=int, default=8, help='number of processes (default: 8)')
+	parser.add_argument('-s', '--sort', choices=('cpu', 'mem'), default='cpu')
+	parser.add_argument('-c', '--cores', action='store_true', help='show each CPU core')
+	parser.add_argument('--no-docker', action='store_true')
+	parser.add_argument('--no-color', action='store_true')
+	args = parser.parse_args()
+
+	if not os.path.exists('/proc/stat'):
+		sys.exit('system-stats only supports Linux (/proc not found)')
+	use_color = sys.stdout.isatty() and not args.no_color and 'NO_COLOR' not in os.environ
+
+	docker = DockerStats()
+	if args.no_docker:
+		docker.available = False
+
+	if args.watch is None:
+		docker.refresh()
+		data = sample(1.0)
+		docker.wait()
+		print(render(args, data[0], data[1], data[2], data[3], data[4], data[5], docker))
+		return
+
+	interval = max(0.5, args.watch)
+	try:
+		sys.stdout.write('\033[?25l')  # hide cursor
+		while True:
+			docker.refresh()
+			data = sample(interval)
+			frame = render(args, data[0], data[1], data[2], data[3], data[4], data[5], docker)
+			sys.stdout.write('\033[H\033[J' + frame + '\n' + dim('\nCtrl+C to quit') + '\n')
+			sys.stdout.flush()
+	except KeyboardInterrupt:
+		pass
+	finally:
+		sys.stdout.write('\033[?25h')
+
+
+if __name__ == '__main__':
+	main()
