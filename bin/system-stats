@@ -7,7 +7,9 @@
 #
 # Sections:
 # - Header: host, uptime, load average (relative to the number of cores).
-# - CPU: total usage bar, with the user / system / iowait / steal split.
+# - CPU: total usage bar, with the user / system split, plus iowait (waiting
+#   for the disk) and steal (taken by the host) when they reach 1%, or always
+#   with -v. They are yellow from 1% and red from 10%.
 # - Memory: stacked bar split in used, buffers, cache and free, plus swap.
 #   "Used" excludes the reclaimable cache, like htop does.
 # - Processes: only the ones with a real impact (above a CPU or memory
@@ -20,7 +22,7 @@
 # Verbosity lowers the thresholds (CPU % of a core / memory %) and raises the
 # default COUNT:
 # - default: processes above 25% CPU or 5% memory, 6 lines.
-# - -v: above 5% CPU or 2% memory, 12 lines. Adds a CPU line (lowest, average,
+# - -v: above 5% CPU or 2% memory, 12 lines. Adds a CPU line (lowest and
 #   highest core, busy cores) and the memory details line (cache, buffers...).
 # - -vv: above 1% CPU or 0.5% memory, 25 lines. Adds one bar per core.
 #
@@ -249,13 +251,13 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 	lines.append(
 		f'{bold("CPU ")} {bar([(total["total"] / 100, color)])}'
 		f'{c(color, f"{total["total"]:5.1f}%")}  '
-		f'{dim("user")} {total["user"]:.1f}%  {dim("sys")} {total["system"]:.1f}%  '
-		f'{dim("iowait")} {total["iowait"]:.1f}%  {dim("steal")} {total["steal"]:.1f}%')
+		f'{dim("user")} {total["user"]:.1f}%  {dim("sys")} {total["system"]:.1f}%' +
+		''.join(f'  {dim(name)} {f"{total[name]:.1f}%" if total[name] < 1 else c("31" if total[name] >= 10 else "33", f"{total[name]:.1f}%")}' for name in ('iowait', 'steal') if args.verbose >= 1 or total[name] >= 1))
 	core_pcts = [cpu[k]['total'] for k in cores if k in cpu]
 	if args.verbose >= 1 and core_pcts:
 		busy = sum(1 for p in core_pcts if p >= CPU_THRESHOLDS[1])
 		lines.append(
-			f'     {dim("cores")} {dim("lowest")} {min(core_pcts):.0f}%  {dim("avg")} {sum(core_pcts) / len(core_pcts):.0f}%  '
+			f'     {dim("cores")} {dim("lowest")} {min(core_pcts):.0f}%  '
 			f'{dim("highest")} {max(core_pcts):.0f}%  '
 			f'{dim("busy")} {busy}/{ncpu} {dim(f"(>={CPU_THRESHOLDS[1]}%)")}')
 	if args.cores or args.verbose >= 2:
