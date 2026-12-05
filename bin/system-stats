@@ -3,7 +3,7 @@
 # Linux only (reads /proc). Python 3.12+, standard library only.
 #
 # Usage: system-stats [-h|--help] [-v|-vv] [-w|--watch [SEC]] [-n COUNT]
-#                     [-s cpu|mem] [-c|--cores] [--no-docker] [--no-color]
+#                     [-s auto|cpu|mem] [-c|--cores] [--no-docker] [--no-color]
 #
 # Sections:
 # - Header: host, uptime, load average (relative to the number of cores).
@@ -30,7 +30,9 @@
 #   Without it, the CPU usage is sampled once over about one second.
 # - -v, --verbose: more details and lower thresholds, repeat for even more (-vv).
 # - -n, --count COUNT: max number of processes to list (default: depends on -v).
-# - -s, --sort cpu|mem: sort the processes by CPU or memory (default: cpu).
+# - -s, --sort auto|cpu|mem: sort the processes by CPU or memory (default: auto).
+#   auto sorts by memory when it is under pressure (at least 85% of the memory
+#   in use, or 70% with the swap at least half full), else by CPU.
 # - -c, --cores: show the usage of each CPU core (implied by -vv).
 # - --no-docker: do not show the docker section.
 # - --no-color: disable colors (also disabled when NO_COLOR is set or when
@@ -49,6 +51,7 @@ import time
 # Highlight thresholds: (warning, critical), in %.
 CPU_THRESHOLDS = (50, 80)   # usage of the whole CPU or of a core
 PROC_CPU_THRESHOLDS = (50, 100)  # per process, 100 = one full core
+MEM_PRESSURE = (85, 70, 50)  # auto sort: memory %, or memory % with swap %
 MEM_THRESHOLDS = (70, 90)   # usage of the memory or swap
 PROC_MEM_THRESHOLDS = (10, 25)  # per process, % of total memory
 
@@ -292,18 +295,22 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 
 	# Processes
 	lines.append('')
-	key_name = 'memory' if args.sort == 'mem' else 'CPU'
+	mem_pressure = 100 * (total_mem - available) / total_mem
+	swap_pct = 100 * (swap_total - mem.get('SwapFree', 0)) / swap_total if swap_total else 0
+	by_mem = args.sort == 'mem' or (args.sort == 'auto' and (
+		mem_pressure >= MEM_PRESSURE[0] or (mem_pressure >= MEM_PRESSURE[1] and swap_pct >= MEM_PRESSURE[2])))
+	key_name = 'memory' if by_mem else 'CPU'
 	min_cpu, min_mem, default_count = IMPACT_LEVELS[min(args.verbose, 2)]
 	count = args.count or default_count
 	lines.append(
-		bold(f'Heavy processes by {key_name}') +
+		bold(f'Heavy processes by {key_name}') + (dim(' (auto: memory under pressure)') if by_mem and args.sort == 'auto' else '') +
 		dim(f'  (CPU 100% = 1 core, machine = {100 * ncpu}%; shown: >{min_cpu:g}% CPU or >{min_mem:g}% mem)'))
 	rows = []
 	for pid, (ticks, rss, name, cmd, uid) in procs_after.items():
 		old = procs_before.get(pid)
 		cpu_p = 100 * (ticks - old[0]) / CLK_TCK / elapsed if old else 0.0
 		rows.append((cpu_p, 100 * rss / total_mem, pid, rss, uid, cmd))
-	rows.sort(key=(lambda r: r[1]) if args.sort == 'mem' else (lambda r: r[0]), reverse=True)
+	rows.sort(key=(lambda r: r[1]) if by_mem else (lambda r: r[0]), reverse=True)
 	heavy = [r for r in rows if r[0] >= min_cpu or r[1] >= min_mem]
 	hidden = len(heavy) - min(len(heavy), count)
 	if not heavy:
@@ -341,7 +348,7 @@ def render(args, cpu, cores, mem, procs_before, procs_after, elapsed, docker):
 			lines.append(dim('  no running container'))
 		else:
 			shown = [r for r in docker.rows if pct(r[1]) >= min_cpu or pct(r[3]) >= min_mem]
-			shown.sort(key=(lambda r: pct(r[3])) if args.sort == 'mem' else (lambda r: pct(r[1])), reverse=True)
+			shown.sort(key=(lambda r: pct(r[3])) if by_mem else (lambda r: pct(r[1])), reverse=True)
 			if not shown:
 				lines.append(dim(f'  none above the thresholds ({len(docker.rows)} running)'))
 			else:
@@ -382,7 +389,7 @@ def main():
 	parser.add_argument('-v', '--verbose', action='count', default=0,
 	                    help='more details and lower thresholds (-vv for even more)')
 	parser.add_argument('-n', '--count', type=int, default=0, help='max number of processes (default: depends on -v)')
-	parser.add_argument('-s', '--sort', choices=('cpu', 'mem'), default='cpu')
+	parser.add_argument('-s', '--sort', choices=('auto', 'cpu', 'mem'), default='auto')
 	parser.add_argument('-c', '--cores', action='store_true', help='show each CPU core')
 	parser.add_argument('--no-docker', action='store_true')
 	parser.add_argument('--no-color', action='store_true')
