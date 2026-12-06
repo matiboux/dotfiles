@@ -39,9 +39,9 @@ Words (no <url>: host defaults to {DEFAULT_URL}; <org> defaults to $GLITCHTIP_OR
   <org> issue <id>            print issue <id> (also: <org> #<id>)
   <org> issues                list all issues of the organization
   projects                    list projects (org from $GLITCHTIP_ORG / only org)
-  project <p> | list <p>      list issues of project <p>
+  project <p> | list <p>      list issues of project <p> (org found from the project)
+  project <p> <id>            print issue <id> (no org needed)
   issue <id> | #<id> | <id>   print issue <id>
-  <p> <id>                    print issue <id> (numeric project id, no org needed)
 
 A bare number is an issue, except right after an org or `projects`, where it is
 a project: `<org> 6` lists project 6, `<org> #178` or `<org> issue 178` prints issue 178.
@@ -54,7 +54,8 @@ Examples:
   glitchtip matiboux 2tamago-api 178
   glitchtip matiboux issue 178
   glitchtip 178                                  (issue ids are global: no org needed)
-  glitchtip 6 178
+  glitchtip list 6
+  glitchtip project 6 178
   glitchtip https://host/org/issues?project=6 178
   glitchtip https://host matiboux issues --status all
 
@@ -89,7 +90,7 @@ Usage: glitchtip [<url>] [words...] [options]
   glitchtip <org> <project>            list issues of a project (id or slug)
   glitchtip <org> <project> <id>       print one issue
   glitchtip <org> issue <id>           same (also: <org> #<id>)
-  glitchtip [<project-id>] <id>        print one issue, no org needed
+  glitchtip project <p> <id>           print one issue, no org needed
   glitchtip <url> [<id>]               list or print what a browser URL points to
 <org> may be omitted if $GLITCHTIP_ORG is set or you only have one.
 Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
@@ -306,9 +307,7 @@ def main():
             else:
                 mode = "issues"
         elif w.lstrip("#").isdigit():
-            next_is_num = has_arg and nxt.isdigit() and not words[i + 1].startswith("#")
-            if not w.startswith("#") and (mode == "projects" or (org is None and mode == "orgs" and next_is_num)):
-                # <org> 6, projects 6, or `6 178` (project then issue): a project
+            if mode == "projects" and not w.startswith("#"):  # <org> 6, projects 6: a project
                 projects.append(w)
                 mode = "issues"
             else:
@@ -358,16 +357,30 @@ def main():
             print(render_issue(base, org, issue, event, projects))
         return
 
-    if not org:  # words-only invocation: $GLITCHTIP_ORG, or the only organization
+    def projects_of(o):
+        return paginate(base, f"/api/0/organizations/{o}/projects/", token, None, 1000)
+
+    if not org:  # words-only invocation: $GLITCHTIP_ORG, the org owning the project, or the only org
         org = os.environ.get("GLITCHTIP_ORG")
-        if not org:
+        if not org and mode == "issues" and projects:
+            wanted = projects[0]
+            owners = [
+                o["slug"] for o in list_orgs()
+                if any(wanted in (str(p["id"]), p["slug"]) for p in projects_of(o["slug"]))
+            ]
+            if not owners:
+                die(f"Unknown project: {wanted}. Run: glitchtip org")
+            if len(owners) > 1:
+                die(f"Project {wanted} exists in several organizations ({', '.join(owners)}): add the org.")
+            org = owners[0]
+        elif not org:
             orgs = list_orgs()
             if len(orgs) != 1:
                 die("Several organizations: pass a URL with the org, set $GLITCHTIP_ORG, or run `glitchtip org`.")
             org = orgs[0]["slug"]
 
     def project_list():
-        return paginate(base, f"/api/0/organizations/{org}/projects/", token, None, 1000)
+        return projects_of(org)
 
     if mode == "projects":
         plist = project_list()
