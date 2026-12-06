@@ -33,6 +33,7 @@ Give a GlitchTip web URL, short words, or both (words refine/override the URL):
 
 Words (no <url>: host defaults to {DEFAULT_URL}, org to $GLITCHTIP_ORG or your only org):
   org | orgs                  list organizations
+  <org>                       organization slug: list its projects (then add more words)
   projects                    list projects
   project <p> | list <p>      list issues of project <p> (id or slug; repeatable)
   issues                      list issues
@@ -42,7 +43,8 @@ Words (no <url>: host defaults to {DEFAULT_URL}, org to $GLITCHTIP_ORG or your o
 Examples:
   glitchtip 178                       glitchtip project 6 178
   glitchtip list 2tamago-api          glitchtip https://host/org/issues?project=6 178
-  glitchtip org                       glitchtip host.example.com/org issues --status all
+  glitchtip org                       glitchtip matiboux list 6
+  glitchtip https://host matiboux     glitchtip https://host/org issues --status all
 
 Where:
   <base_url>  your GlitchTip instance (https:// is optional)
@@ -71,6 +73,7 @@ Override the directory with $GLITCHTIP_CONFIG_DIR (e.g. a read-only mount in a d
 SHORT_HELP = """\
 Usage: glitchtip [<url>] [words...] [options]
   glitchtip org                      list organizations
+  glitchtip <org>                    list the projects of an organization
   glitchtip projects                 list projects
   glitchtip list <project>           list issues of a project (id or slug)
   glitchtip [issue] <id>             print one issue
@@ -287,6 +290,10 @@ def main():
                 mode = "issues"
         elif w.lstrip("#").isdigit():
             issue_id, mode = w.lstrip("#"), "issue"
+        elif org is None:  # any other word is an organization slug
+            org = words[i]
+            if mode == "orgs":
+                mode = "projects"
         else:
             print(SHORT_HELP, file=sys.stderr)
             die(f"Unknown argument: {words[i]}")
