@@ -31,21 +31,32 @@ Give a GlitchTip web URL, short words, or both (words refine/override the URL):
   glitchtip <base_url>/<org>/issues       list issues (query args: project, environment, sort, query)
   glitchtip <base_url>/<org>/issues/<id>  print one issue ("Copy for AI" format)
 
-Words (no <url>: host defaults to {DEFAULT_URL}, org to $GLITCHTIP_ORG or your only org):
+Words (no <url>: host defaults to {DEFAULT_URL}; <org> defaults to $GLITCHTIP_ORG, else your only org):
   org | orgs                  list organizations
-  <org>                       organization slug: list its projects (then add more words)
-  <org> <p>                   a number after an org / projects is a project, not an issue
-  projects                    list projects
-  project <p> | list <p>      list issues of project <p> (id or slug; repeatable)
-  issues                      list issues
-  issue <id> | <id> | #<id>   print one issue (a bare number is an issue, unless it follows an org)
-  project <p> <id>            print issue <id> (project kept in its "Event URL")
+  <org>                       list the projects of organization <org>
+  <org> <p>                   list issues of project <p> (id or slug; repeatable)
+  <org> <p> <id>              print issue <id> (project kept in its "Event URL")
+  <org> issue <id>            print issue <id> (also: <org> #<id>)
+  <org> issues                list all issues of the organization
+  projects                    list projects (org from $GLITCHTIP_ORG / only org)
+  project <p> | list <p>      list issues of project <p>
+  issue <id> | #<id> | <id>   print issue <id>
+  <p> <id>                    print issue <id> (numeric project id, no org needed)
+
+A bare number is an issue, except right after an org or `projects`, where it is
+a project: `<org> 6` lists project 6, `<org> #178` or `<org> issue 178` prints issue 178.
+A URL can be followed by the same words, e.g. `<base_url>/<org>/issues 178` (issue) or `<base_url> <org> issues`.
 
 Examples:
-  glitchtip 178                       glitchtip project 6 178
-  glitchtip list 2tamago-api          glitchtip https://host/org/issues?project=6 178
-  glitchtip org                       glitchtip matiboux list 6
-  glitchtip https://host matiboux     glitchtip https://host/org issues --status all
+  glitchtip org
+  glitchtip matiboux
+  glitchtip matiboux 6
+  glitchtip matiboux 2tamago-api 178
+  glitchtip matiboux issue 178
+  glitchtip 178                                  (issue ids are global: no org needed)
+  glitchtip 6 178
+  glitchtip https://host/org/issues?project=6 178
+  glitchtip https://host matiboux issues --status all
 
 Where:
   <base_url>  your GlitchTip instance (https:// is optional)
@@ -78,6 +89,7 @@ Usage: glitchtip [<url>] [words...] [options]
   glitchtip <org> <project>            list issues of a project (id or slug)
   glitchtip <org> <project> <id>       print one issue
   glitchtip <org> issue <id>           same (also: <org> #<id>)
+  glitchtip [<project-id>] <id>        print one issue, no org needed
   glitchtip <url> [<id>]               list or print what a browser URL points to
 <org> may be omitted if $GLITCHTIP_ORG is set or you only have one.
 Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
@@ -194,19 +206,22 @@ def paginate(base, path, token, params, limit):
 
 
 def render_issue(base, org, issue, event, projects):
-    """Same text as GlitchTip's "Copy for AI" button: a header, then the raw event JSON."""
+    """Same text as GlitchTip's "Copy for AI" button: a header, then the raw event JSON.
+
+    `org` may be None (issue looked up by id alone): the Organization and Event URL lines are then left out.
+    """
     event = event or issue  # no event stored for this issue: dump the issue itself
-    query = "&".join(f"project={p}" for p in projects)
-    url = f"{base}/{org}/issues/{issue['id']}" + (f"?{query}" if query else "")
     header = [
         "GlitchTip error event",
         f"Source: {base}",
         f"Instance: {base}",
-        f"Organization: {org}",
-        f"Issue ID: {issue['id']}",
-        f"Event ID: {event.get('id')}",
-        f"Event URL: {url}",
     ]
+    if org:
+        query = "&".join(f"project={p}" for p in projects)
+        header += [f"Organization: {org}"]
+    header += [f"Issue ID: {issue['id']}", f"Event ID: {event.get('id')}"]
+    if org:
+        header.append(f"Event URL: {base}/{org}/issues/{issue['id']}" + (f"?{query}" if query else ""))
     raw = json.dumps(event, indent=2, ensure_ascii=False)
     return "\n".join(header) + "\n\nRaw event JSON:\n```json\n" + raw + "\n```"
 
@@ -291,7 +306,9 @@ def main():
             else:
                 mode = "issues"
         elif w.lstrip("#").isdigit():
-            if mode == "projects" and not w.startswith("#"):  # <org> 6, projects 6: a project
+            next_is_num = has_arg and nxt.isdigit() and not words[i + 1].startswith("#")
+            if not w.startswith("#") and (mode == "projects" or (org is None and mode == "orgs" and next_is_num)):
+                # <org> 6, projects 6, or `6 178` (project then issue): a project
                 projects.append(w)
                 mode = "issues"
             else:
@@ -327,6 +344,18 @@ def main():
     if mode == "orgs":
         orgs = list_orgs()
         emit(orgs, [f"{o['slug']}\t{o.get('name', '')}\t{base}/{o['slug']}/projects" for o in orgs])
+        return
+
+    if mode == "issue":  # an issue id is global: no org needed (only used for the header)
+        org = org or os.environ.get("GLITCHTIP_ORG")
+        issue, _ = get(base, f"/api/0/issues/{issue_id}/", token)
+        if issue is None:
+            die(f"Issue {issue_id} not found.")
+        event, _ = get(base, f"/api/0/issues/{issue_id}/events/latest/", token)
+        if args.json:
+            print(json.dumps({"issue": issue, "event": event}, indent=2, ensure_ascii=False))
+        else:
+            print(render_issue(base, org, issue, event, projects))
         return
 
     if not org:  # words-only invocation: $GLITCHTIP_ORG, or the only organization
@@ -373,15 +402,6 @@ def main():
             f"{i['id']}\t{i.get('status', '')}\t{i.get('count', '')}x\t{(i.get('project') or {}).get('slug', '')}\t{i['title']}"
             for i in issues
         ])
-    else:  # issue
-        issue, _ = get(base, f"/api/0/issues/{issue_id}/", token)
-        if issue is None:
-            die(f"Issue {issue_id} not found.")
-        event, _ = get(base, f"/api/0/issues/{issue_id}/events/latest/", token)
-        if args.json:
-            print(json.dumps({"issue": issue, "event": event}, indent=2, ensure_ascii=False))
-        else:
-            print(render_issue(base, org, issue, event, projects))
 
 
 if __name__ == "__main__":
