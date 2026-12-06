@@ -53,29 +53,28 @@ Usage: glitchtip [<url>] [words...] [options]
 Print GlitchTip data (read-only). Pass a browser URL, short words, or a URL followed by words.
 
 From a browser URL (copy it from the address bar):
-  glitchtip https://host                          list organizations
-  glitchtip https://host/<org>/projects           list projects of an organization
-  glitchtip https://host/<org>/issues?project=6   list issues (query args: project, environment, sort, query)
-  glitchtip https://host/<org>/issues/178?project=6
-                                                  print issue 178 ("Copy for AI" format)
+  glitchtip https://host                                  list organizations
+  glitchtip https://host/<org>/projects                   list projects of an organization
+  glitchtip https://host/<org>/issues?project=<pid>       list issues (query args: project, environment, sort, query)
+  glitchtip https://host/<org>/issues/<id>?project=<pid>  print issue <id> ("Copy for AI" format)
 
 With words (<host> may be omitted: defaults to {DEFAULT_URL}):
-  glitchtip <host> org <org> project 6 issue 178  print issue 178
-  glitchtip <host> org <org> project 6 178        same
-  glitchtip <host> <org> 6 178                    same
-  glitchtip <org> 6 178                           same, default host
-  glitchtip <org> 6                               list issues of project 6
-  glitchtip <org>                                 list projects of the organization
-  glitchtip org                                   list organizations
-  glitchtip list 6 | project 6                    list issues of project 6 (org found from the project)
-  glitchtip project 6 178                         print issue 178 (no org needed)
-  glitchtip 178                                   print issue 178 (no org needed)
+  glitchtip <host> org <org> project <pid> issue <id>     print issue <id>
+  glitchtip <host> org <org> project <pid> <id>           same
+  glitchtip <host> <org> <pid> <id>                       same
+  glitchtip <org> <pid> <id>                              same, default host
+  glitchtip <org> <pid>                                   list issues of project <pid>
+  glitchtip <org>                                         list projects of the organization
+  glitchtip org                                           list organizations
+  glitchtip list <pid> | project <pid>                    list issues of project <pid> (org found from it)
+  glitchtip project <pid> <id>                            print issue <id> (no org needed)
+  glitchtip <id>                                          print issue <id> (no org needed)
 
 Rules:
-  * Words: org|orgs, projects, project|list <p>, issues, issue <id>. Anything else is an <org> slug.
-  * A project <p> is an id or a slug. Right after an <org> or `projects`, a number is a project.
-    Anywhere else a number is an issue: `<org> #178` and `<org> issue 178` force an issue.
-  * Two bare issue numbers (e.g. `6 178`) is an error: write `project 6 178` or `<org> 6 178`.
+  * Words: org|orgs, projects, project|list <pid>, issues, issue <id>. Anything else is an <org> slug.
+  * A project <pid> is an id or a slug. Right after an <org> or `projects`, a number is a project.
+    Anywhere else a number is an issue: `<org> #<id>` and `<org> issue <id>` force an issue.
+  * Two bare issue numbers (e.g. `<pid> <id>`) is an error: write `project <pid> <id>` or `<org> <pid> <id>`.
   * Without <org>, `projects` and `issues` use $GLITCHTIP_ORG, else your only organization.
   * Issue ids are global: printing one needs no org. Its "Organization" and "Event URL" lines
     are only shown when an org is known (given, in the URL, or $GLITCHTIP_ORG).
@@ -103,7 +102,7 @@ Usage: glitchtip [<url>] [words...] [options]
   glitchtip <org> <project>            list issues of a project (id or slug)
   glitchtip <org> <project> <id>       print one issue
   glitchtip <org> issue <id>           same (also: <org> #<id>)
-  glitchtip 178                        print issue 178 (no org needed)
+  glitchtip <id>                       print issue <id> (no org needed)
   glitchtip <url> [<id>]               list or print what a browser URL points to
 <org> may be omitted if $GLITCHTIP_ORG is set or you only have one.
 Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
