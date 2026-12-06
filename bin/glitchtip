@@ -22,17 +22,31 @@ CONFIG_DIR = os.environ.get("GLITCHTIP_CONFIG_DIR") or os.path.join(
 )
 
 HELP = f"""\
-Usage: glitchtip <url> [options]
+Usage: glitchtip [<url>] [words...] [options]
+
+Give a GlitchTip web URL, short words, or both (words refine/override the URL):
 
   glitchtip <base_url>                    list organizations
   glitchtip <base_url>/<org>/projects     list projects of an organization
   glitchtip <base_url>/<org>/issues       list issues (query args: project, environment, sort, query)
   glitchtip <base_url>/<org>/issues/<id>  print one issue ("Copy for AI" format)
 
+Words (no <url>: host defaults to {DEFAULT_URL}, org to $GLITCHTIP_ORG or your only org):
+  org | orgs                  list organizations
+  projects                    list projects
+  project <p> | list <p>      list issues of project <p> (id or slug; repeatable)
+  issues                      list issues
+  issue <id> | <id> | #<id>   print one issue (a bare number means issue)
+  project <p> <id>            print issue <id> (project kept in its "Event URL")
+
+Examples:
+  glitchtip 178                       glitchtip project 6 178
+  glitchtip list 2tamago-api          glitchtip https://host/org/issues?project=6 178
+  glitchtip org                       glitchtip host.example.com/org issues --status all
+
 Where:
-  <base_url>  your GlitchTip instance, e.g. {DEFAULT_URL} (https:// is optional)
+  <base_url>  your GlitchTip instance (https:// is optional)
   <org>       organization slug, the first path segment in the web UI URL
-              (run `glitchtip <base_url>` to list them)
   <id>        issue number, as in <base_url>/<org>/issues/<id>
 
 Issues list query args (as in the web UI URL; project can be repeated):
@@ -55,11 +69,12 @@ Override the directory with $GLITCHTIP_CONFIG_DIR (e.g. a read-only mount in a d
 """
 
 SHORT_HELP = """\
-Usage: glitchtip <url> [issue_id] [options]
-  glitchtip <base_url>                    list organizations
-  glitchtip <base_url>/<org>/projects     list projects
-  glitchtip <base_url>/<org>/issues       list issues (add an issue id to print it)
-  glitchtip <base_url>/<org>/issues/<id>  print one issue
+Usage: glitchtip [<url>] [words...] [options]
+  glitchtip org                      list organizations
+  glitchtip projects                 list projects
+  glitchtip list <project>           list issues of a project (id or slug)
+  glitchtip [issue] <id>             print one issue
+  glitchtip <url> [<id>]             same, from a browser URL
 Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
 """
 
@@ -191,6 +206,16 @@ def render_issue(base, org, issue, event, projects):
     return "\n".join(header) + "\n\nRaw event JSON:\n```json\n" + raw + "\n```"
 
 
+ORG_WORDS = {"org", "orgs", "organization", "organizations"}
+PROJECT_WORDS = {"project", "projects", "list", "p"}
+ISSUE_WORDS = {"issue", "issues", "i"}
+ALL_WORDS = ORG_WORDS | PROJECT_WORDS | ISSUE_WORDS
+
+
+def is_url(tok):
+    return "/" in tok or "." in tok
+
+
 def main():
     argv = sys.argv[1:]
     if argv and argv[0] in ("login", "logout"):
@@ -198,29 +223,74 @@ def main():
         return
 
     ap = argparse.ArgumentParser(add_help=False)
-    ap.add_argument("url", nargs="?")
-    ap.add_argument("issue", nargs="?")
+    ap.add_argument("words", nargs="*")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--limit", type=int, default=25)
     ap.add_argument("--status", default="unresolved")
     ap.add_argument("--query")
     ap.add_argument("-h", "--help", action="store_true")
-    args = ap.parse_args(argv)
+    args = ap.parse_intermixed_args(argv)
     if args.help:
         print(HELP)
         return
-    if not args.url:
+    words = list(args.words)
+    if not words:
         print(SHORT_HELP, file=sys.stderr)
         sys.exit(1)
 
-    u = normalize(args.url)
+    # --- 1. URL (optional first word), else the default instance
+    url = DEFAULT_URL
+    if is_url(words[0]):
+        url = words.pop(0)
+    u = normalize(url)
     base = f"{u.scheme}://{u.netloc}"
     parts = [p for p in u.path.split("/") if p]
-    if args.issue:  # shortcut: <issues list url> <id>
-        if len(parts) != 2 or parts[1] != "issues":
-            die("An issue id can only follow an <base_url>/<org>/issues URL.")
-        parts.append(args.issue.lstrip("#"))
     url_params = urllib.parse.parse_qs(u.query)
+
+    org = parts[0] if parts else None
+    mode = None  # orgs | projects | issues | issue
+    projects = list(url_params.get("project", []))
+    issue_id = None
+    if len(parts) == 2 and parts[1] in ("projects", "issues"):
+        mode = parts[1]
+    elif len(parts) == 3 and parts[1] == "issues":
+        mode, issue_id = "issue", parts[2]
+    elif len(parts) == 1:
+        mode = "projects"
+    elif parts:
+        print(SHORT_HELP, file=sys.stderr)
+        die(f"Unsupported URL path: {u.path}")
+    else:
+        mode = "orgs"
+
+    # --- 2. Words refine or override
+    i = 0
+    while i < len(words):
+        w = words[i].lower()
+        nxt = words[i + 1].lstrip("#") if i + 1 < len(words) else None
+        has_arg = nxt is not None and words[i + 1].lower() not in ALL_WORDS
+        if w in ORG_WORDS:
+            mode = "orgs"
+        elif w in PROJECT_WORDS:
+            if has_arg:
+                projects.append(nxt)
+                i += 1
+                mode = "issues"
+            else:
+                mode = "projects"
+        elif w in ISSUE_WORDS:
+            if has_arg:
+                issue_id = nxt
+                i += 1
+                mode = "issue"
+            else:
+                mode = "issues"
+        elif w.lstrip("#").isdigit():
+            issue_id, mode = w.lstrip("#"), "issue"
+        else:
+            print(SHORT_HELP, file=sys.stderr)
+            die(f"Unknown argument: {words[i]}")
+        i += 1
 
     token = load_token(u.netloc)
     if not token:
@@ -232,21 +302,41 @@ def main():
         else:
             print("\n".join(lines))
 
-    if not parts:
+    def list_orgs():
         orgs = paginate(base, "/api/0/organizations/", token, None, args.limit)
         if not orgs:
-            print(SHORT_HELP, file=sys.stderr)
             die("No organizations found for this key.")
+        return orgs
+
+    if mode == "orgs":
+        orgs = list_orgs()
         emit(orgs, [f"{o['slug']}\t{o.get('name', '')}\t{base}/{o['slug']}/projects" for o in orgs])
         return
 
-    org, kind = parts[0], (parts[1] if len(parts) > 1 else "projects")
+    if not org:  # words-only invocation: $GLITCHTIP_ORG, or the only organization
+        org = os.environ.get("GLITCHTIP_ORG")
+        if not org:
+            orgs = list_orgs()
+            if len(orgs) != 1:
+                die("Several organizations: pass a URL with the org, set $GLITCHTIP_ORG, or run `glitchtip org`.")
+            org = orgs[0]["slug"]
 
-    if kind == "projects" and len(parts) <= 2:
-        projects = paginate(base, f"/api/0/organizations/{org}/projects/", token, None, args.limit)
-        emit(projects, [f"{p['id']}\t{p['slug']}\t{p.get('platform') or ''}" for p in projects])
-    elif kind == "issues" and len(parts) == 2:
-        params = {k: v for k, v in url_params.items() if k in ("project", "environment", "sort")}
+    def project_list():
+        return paginate(base, f"/api/0/organizations/{org}/projects/", token, None, 1000)
+
+    if mode == "projects":
+        plist = project_list()
+        emit(plist, [f"{p['id']}\t{p['slug']}\t{p.get('platform') or ''}" for p in plist])
+    elif mode == "issues":
+        if any(not p.isdigit() for p in projects):  # resolve slugs to ids
+            by_slug = {p["slug"]: str(p["id"]) for p in project_list()}
+            for p in projects:
+                if not p.isdigit() and p not in by_slug:
+                    die(f"Unknown project: {p}")
+            projects = [p if p.isdigit() else by_slug[p] for p in projects]
+        params = {k: v for k, v in url_params.items() if k in ("environment", "sort")}
+        if projects:
+            params["project"] = projects
         query = args.query or (url_params.get("query") or [None])[0]
         if query is None:
             query = "" if args.status == "all" else f"is:{args.status}"
@@ -256,8 +346,7 @@ def main():
             f"{i['id']}\t{i.get('status', '')}\t{i.get('count', '')}x\t{(i.get('project') or {}).get('slug', '')}\t{i['title']}"
             for i in issues
         ])
-    elif kind == "issues" and len(parts) == 3:
-        issue_id = parts[2]
+    else:  # issue
         issue, _ = get(base, f"/api/0/issues/{issue_id}/", token)
         if issue is None:
             die(f"Issue {issue_id} not found.")
@@ -265,10 +354,7 @@ def main():
         if args.json:
             print(json.dumps({"issue": issue, "event": event}, indent=2, ensure_ascii=False))
         else:
-            print(render_issue(base, org, issue, event, url_params.get("project", [])))
-    else:
-        print(SHORT_HELP, file=sys.stderr)
-        die(f"Unsupported URL path: {u.path}")
+            print(render_issue(base, org, issue, event, projects))
 
 
 if __name__ == "__main__":
