@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only GlitchTip client: pass a GlitchTip web URL, get the matching data printed on stdout.
 
-Nothing is ever written to disk (except the stored API key, see `login`).
+Nothing is written to disk except the stored API key (see `login`) and what you ask for with -o/--output.
 Standard library only.
 """
 
@@ -20,6 +20,11 @@ Standard library only.
 #   glitchtip 2gether 2tamago-api                            -> issues of that project (slug)
 #   glitchtip 2gether #178 | 2gether issue 178               -> issue 178 (forced issue)
 #   glitchtip list 6 | project 6                             -> issues of project 6, org found by scanning your orgs
+#   glitchtip 2gether 6 178 -o /tmp/x.md                     -> nothing on stdout, file written, "Saved" on stderr
+#   glitchtip 2gether 6 178 -o /tmp/dir (existing dir)       -> /tmp/dir/issue-178.md (.json with --json)
+#   glitchtip 2gether 6 all -o /tmp/dir [--json]             -> /tmp/dir/issue-<id>.md for every unresolved issue, progress [n/N]
+#   glitchtip 2gether all -o /tmp/dir --status all           -> every issue of the org, any status; re-run overwrites
+#   glitchtip 2gether 6 all (no -o) | all -o <file> | 2gether 6 178 all -> clear error, exit 1
 #   glitchtip project 6 178                                  -> issue 178, header WITHOUT Organization/Event URL
 #   glitchtip 178                                            -> issue 178, same header
 # Errors (exit 1, message on stderr, never silent):
@@ -71,8 +76,17 @@ With words (<host> may be omitted: defaults to {DEFAULT_URL}):
   glitchtip project <pid> <id>                            print issue <id> (no org needed)
   glitchtip <id>                                          print issue <id> (no org needed)
 
+Saving to disk (-o, --output PATH; "-" means stdout):
+  glitchtip <org> <pid> <id> -o file.md                   save one issue to a file
+  glitchtip <org> <pid> <id> -o dir                       existing dir: saves dir/issue-<id>.md
+  glitchtip <org> <pid> all -o dir                        save ALL issues of the project, one per
+                                                          dir/issue-<id>.md (--json: .json); progress on stderr
+  glitchtip <org> all -o dir                              same for every issue of the organization
+  `all` follows --status (default unresolved; use --status all for every issue), --query, and
+  is not capped by --limit unless you pass it. Existing files are overwritten.
+
 Rules:
-  * Words: org|orgs, projects, project|list <pid>, issues, issue <id>. Anything else is an <org> slug.
+  * Words: org|orgs, projects, project|list <pid>, issues, issue <id>, all. Anything else is an <org> slug.
   * A project <pid> is an id or a slug. Right after an <org> or `projects`, a number is a project.
     Anywhere else a number is an issue: `<org> #<id>` and `<org> issue <id>` force an issue.
   * Two bare issue numbers (e.g. `<pid> <id>`) is an error: write `project <pid> <id>` or `<org> <pid> <id>`.
@@ -82,8 +96,9 @@ Rules:
   * Unknown project: error, exit 1. Empty list: note on stderr, exit 0.
 
 Options:
-  --json        print the raw API JSON instead of the text rendering
-  --limit N     max items for lists (default 25)
+  --json        raw API JSON instead of the text rendering
+  -o, --output PATH   write to PATH instead of stdout (see above)
+  --limit N     max items for lists (default 25; unlimited with `all`)
   --status S    issues list: unresolved (default), resolved, ignored or all
   --query Q     issues list: raw GlitchTip search query (overrides --status)
   -h, --help    this help
@@ -243,11 +258,27 @@ def render_issue(base, org, issue, event, projects):
 ORG_WORDS = {"org", "orgs", "organization", "organizations"}
 PROJECT_WORDS = {"project", "projects", "list", "p"}
 ISSUE_WORDS = {"issue", "issues", "i"}
-ALL_WORDS = ORG_WORDS | PROJECT_WORDS | ISSUE_WORDS
+ALL_WORDS = ORG_WORDS | PROJECT_WORDS | ISSUE_WORDS | {"all"}
 
 
 def is_url(tok):
     return "/" in tok or "." in tok
+
+
+def save(text, dest):
+    """Write `text` to file `dest` (parents created), or to stdout when dest is None."""
+    if dest is None:
+        print(text)
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    with open(dest, "w", encoding="utf-8") as f:
+        f.write(text + "\n")
+
+
+def issue_text(base, org, issue, event, projects, as_json):
+    if as_json:
+        return json.dumps({"issue": issue, "event": event}, indent=2, ensure_ascii=False)
+    return render_issue(base, org, issue, event, projects)
 
 
 def main():
@@ -259,7 +290,8 @@ def main():
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("words", nargs="*")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--limit", type=int, default=25)
+    ap.add_argument("--limit", type=int)
+    ap.add_argument("-o", "--output", metavar="PATH")
     ap.add_argument("--status", default="unresolved")
     ap.add_argument("--query")
     ap.add_argument("-h", "--help", action="store_true")
@@ -267,6 +299,8 @@ def main():
     if args.help:
         print(HELP)
         return
+    limit = args.limit or 25  # `all` is unlimited unless --limit is given
+    dest = None if args.output in (None, "-") else args.output
     words = list(args.words)
     if not words:
         print(SHORT_HELP, file=sys.stderr)
@@ -285,6 +319,7 @@ def main():
     mode = None  # orgs | projects | issues | issue
     projects = list(url_params.get("project", []))
     issue_id = None
+    every = False
     if len(parts) == 2 and parts[1] in ("projects", "issues"):
         mode = parts[1]
     elif len(parts) == 3 and parts[1] == "issues":
@@ -303,7 +338,11 @@ def main():
         w = words[i].lower()
         nxt = words[i + 1].lstrip("#") if i + 1 < len(words) else None
         has_arg = nxt is not None and words[i + 1].lower() not in ALL_WORDS
-        if w in ORG_WORDS:
+        if w == "all":
+            every = True
+            if mode in ("orgs", "projects"):
+                mode = "issues"
+        elif w in ORG_WORDS:
             mode = "orgs"
         elif w in PROJECT_WORDS:
             if has_arg:
@@ -340,18 +379,23 @@ def main():
             die(f"Unknown argument: {words[i]}")
         i += 1
 
+    if every:
+        if mode != "issues":
+            die("`all` goes with an issues list, e.g. `glitchtip <org> <pid> all -o <dir>`.")
+        if not dest:
+            die("`all` needs -o <dir> to save the issues into.")
+        if os.path.isfile(dest):
+            die(f"{dest} is a file: `all` saves one file per issue into a directory.")
+
     token = load_token(u.netloc)
     if not token:
         die(f"No API key for {u.netloc}. Run: glitchtip login {u.netloc}\n(or set GLITCHTIP_API_KEY / GLITCHTIP_API_KEY_FILE)")
 
     def emit(data, lines):
-        if args.json:
-            print(json.dumps(data, indent=2, ensure_ascii=False))
-        else:
-            print("\n".join(lines))
+        save(json.dumps(data, indent=2, ensure_ascii=False) if args.json else "\n".join(lines), dest)
 
     def list_orgs():
-        orgs = paginate(base, "/api/0/organizations/", token, None, args.limit)
+        orgs = paginate(base, "/api/0/organizations/", token, None, limit)
         if not orgs:
             die("No organizations found for this key.")
         return orgs
@@ -367,10 +411,12 @@ def main():
         if issue is None:
             die(f"Issue {issue_id} not found.")
         event, _ = get(base, f"/api/0/issues/{issue_id}/events/latest/", token)
-        if args.json:
-            print(json.dumps({"issue": issue, "event": event}, indent=2, ensure_ascii=False))
-        else:
-            print(render_issue(base, org, issue, event, projects))
+        out = dest
+        if out and os.path.isdir(out):  # -o <existing dir>: dir/issue-<id>.md
+            out = os.path.join(out, f"issue-{issue['id']}.{'json' if args.json else 'md'}")
+        save(issue_text(base, org, issue, event, projects, args.json), out)
+        if out:
+            print(f"Saved {out}", file=sys.stderr)
         return
 
     def projects_of(o):
@@ -424,9 +470,19 @@ def main():
         if query is None:
             query = "" if args.status == "all" else f"is:{args.status}"
         params["query"] = query
-        issues = paginate(base, f"/api/0/organizations/{org}/issues/", token, params, args.limit)
+        issues = paginate(base, f"/api/0/organizations/{org}/issues/", token, params, (args.limit or sys.maxsize) if every else limit)
         if not issues:
             print(f"No {args.status if not args.query else 'matching'} issues found.", file=sys.stderr)
+        if every:  # one file per issue: <dest>/issue-<id>.md (or .json)
+            ext = "json" if args.json else "md"
+            for n, i in enumerate(issues, 1):
+                full, _ = get(base, f"/api/0/issues/{i['id']}/", token)
+                event, _ = get(base, f"/api/0/issues/{i['id']}/events/latest/", token)
+                path = os.path.join(dest, f"issue-{i['id']}.{ext}")
+                save(issue_text(base, org, full or i, event, projects, args.json), path)
+                print(f"[{n}/{len(issues)}] {path}", file=sys.stderr)
+            print(f"Saved {len(issues)} issue(s) in {dest}", file=sys.stderr)
+            return
         emit(issues, [
             f"{i['id']}\t{i.get('status', '')}\t{i.get('count', '')}x\t{(i.get('project') or {}).get('slug', '')}\t{i['title']}"
             for i in issues
