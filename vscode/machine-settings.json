@@ -1,3 +1,4 @@
 {
-  "claudeCode.initialPermissionMode": "auto"
+  "claudeCode.initialPermissionMode": "auto",
+  "claudeCode.allowDangerouslySkipPermissions": true
 }
