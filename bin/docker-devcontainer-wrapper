@@ -84,7 +84,9 @@ mount_claude_profile() {
 	done
 	mp_sed="${mp_sed}s#//\\(localhost\\|127\\.0\\.0\\.1\\)\\([:/\"]\\)#//${HOST_ALIAS}\\2#g"
 	( umask 077; sed -e "$mp_sed" "$mp_host" > "$mp_out" ) || return 0
-	add_volume "${mp_out}:${mp_cont}:ro"
+	# Writable: Claude Code saves settings changes (e.g. /model) through this file.
+	# It is only a throwaway copy, regenerated on every start.
+	add_volume "${mp_out}:${mp_cont}"
 	# Only needed when the profile actually points to the host
 	if grep -q "$HOST_ALIAS" "$mp_out"; then
 		add_host "${HOST_ALIAS}:host-gateway"
