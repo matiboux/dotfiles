@@ -73,12 +73,13 @@ Override the directory with $GLITCHTIP_CONFIG_DIR (e.g. a read-only mount in a d
 
 SHORT_HELP = """\
 Usage: glitchtip [<url>] [words...] [options]
-  glitchtip org                      list organizations
-  glitchtip <org>                    list the projects of an organization
-  glitchtip projects                 list projects
-  glitchtip list <project>           list issues of a project (id or slug)
-  glitchtip [issue] <id>             print one issue
-  glitchtip <url> [<id>]             same, from a browser URL
+  glitchtip org                        list organizations
+  glitchtip <org>                      list the projects of an organization
+  glitchtip <org> <project>            list issues of a project (id or slug)
+  glitchtip <org> <project> <id>       print one issue
+  glitchtip <org> issue <id>           same (also: <org> #<id>)
+  glitchtip <url> [<id>]               list or print what a browser URL points to
+<org> may be omitted if $GLITCHTIP_ORG is set or you only have one.
 Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
 """
 
@@ -299,6 +300,9 @@ def main():
             org = words[i]
             if mode == "orgs":
                 mode = "projects"
+        elif mode == "projects":  # <org> <slug>: a project slug
+            projects.append(words[i])
+            mode = "issues"
         else:
             print(SHORT_HELP, file=sys.stderr)
             die(f"Unknown argument: {words[i]}")
