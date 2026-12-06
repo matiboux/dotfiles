@@ -40,7 +40,6 @@ Words (no <url>: host defaults to {DEFAULT_URL}; <org> defaults to $GLITCHTIP_OR
   <org> issues                list all issues of the organization
   projects                    list projects (org from $GLITCHTIP_ORG / only org)
   project <p> | list <p>      list issues of project <p> (org found from the project)
-  project <p> <id>            print issue <id> (no org needed)
   issue <id> | #<id> | <id>   print issue <id>
 
 A bare number is an issue, except right after an org or `projects`, where it is
@@ -55,7 +54,6 @@ Examples:
   glitchtip matiboux issue 178
   glitchtip 178                                  (issue ids are global: no org needed)
   glitchtip list 6
-  glitchtip project 6 178
   glitchtip https://host/org/issues?project=6 178
   glitchtip https://host matiboux issues --status all
 
@@ -90,7 +88,6 @@ Usage: glitchtip [<url>] [words...] [options]
   glitchtip <org> <project>            list issues of a project (id or slug)
   glitchtip <org> <project> <id>       print one issue
   glitchtip <org> issue <id>           same (also: <org> #<id>)
-  glitchtip project <p> <id>           print one issue, no org needed
   glitchtip <url> [<id>]               list or print what a browser URL points to
 <org> may be omitted if $GLITCHTIP_ORG is set or you only have one.
 Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
@@ -311,6 +308,9 @@ def main():
                 projects.append(w)
                 mode = "issues"
             else:
+                if issue_id is not None:
+                    print(SHORT_HELP, file=sys.stderr)
+                    die(f"Ambiguous: issue {issue_id} already given, unexpected extra number {words[i]}.")
                 issue_id, mode = w.lstrip("#"), "issue"
         elif org is None:  # any other word is an organization slug
             org = words[i]
