@@ -338,14 +338,23 @@ def main():
 
     if mode == "projects":
         plist = project_list()
+        if not plist:
+            print(f"No projects found in {org}.", file=sys.stderr)
         emit(plist, [f"{p['id']}\t{p['slug']}\t{p.get('platform') or ''}" for p in plist])
     elif mode == "issues":
-        if any(not p.isdigit() for p in projects):  # resolve slugs to ids
-            by_slug = {p["slug"]: str(p["id"]) for p in project_list()}
+        if projects:  # validate ids / resolve slugs: an unknown project would silently list nothing
+            known = project_list()
+            by_slug = {p["slug"]: str(p["id"]) for p in known}
+            ids = {str(p["id"]) for p in known}
+            resolved = []
             for p in projects:
-                if not p.isdigit() and p not in by_slug:
-                    die(f"Unknown project: {p}")
-            projects = [p if p.isdigit() else by_slug[p] for p in projects]
+                if p in ids:
+                    resolved.append(p)
+                elif p in by_slug:
+                    resolved.append(by_slug[p])
+                else:
+                    die(f"Unknown project: {p} (in {org}). Run: glitchtip {org}")
+            projects = resolved
         params = {k: v for k, v in url_params.items() if k in ("environment", "sort")}
         if projects:
             params["project"] = projects
@@ -354,6 +363,8 @@ def main():
             query = "" if args.status == "all" else f"is:{args.status}"
         params["query"] = query
         issues = paginate(base, f"/api/0/organizations/{org}/issues/", token, params, args.limit)
+        if not issues:
+            print(f"No {args.status if not args.query else 'matching'} issues found.", file=sys.stderr)
         emit(issues, [
             f"{i['id']}\t{i.get('status', '')}\t{i.get('count', '')}x\t{(i.get('project') or {}).get('slug', '')}\t{i['title']}"
             for i in issues
