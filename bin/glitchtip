@@ -65,7 +65,8 @@ With words (<host> may be omitted: defaults to {DEFAULT_URL}):
   glitchtip <org> <pid> <id>                              same, default host
   glitchtip <org> <pid>                                   list issues of project <pid>
   glitchtip <org>                                         list projects of the organization
-  glitchtip org                                           list organizations
+  glitchtip <host>                                        list organizations
+  glitchtip org                                           same, default host
   glitchtip list <pid> | project <pid>                    list issues of project <pid> (org found from it)
   glitchtip project <pid> <id>                            print issue <id> (no org needed)
   glitchtip <id>                                          print issue <id> (no org needed)
