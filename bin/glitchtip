@@ -54,6 +54,15 @@ Key lookup order: $GLITCHTIP_API_KEY, $GLITCHTIP_API_KEY_FILE, {CONFIG_DIR}/<hos
 Override the directory with $GLITCHTIP_CONFIG_DIR (e.g. a read-only mount in a devcontainer).
 """
 
+SHORT_HELP = """\
+Usage: glitchtip <url> [issue_id] [options]
+  glitchtip <base_url>                    list organizations
+  glitchtip <base_url>/<org>/projects     list projects
+  glitchtip <base_url>/<org>/issues       list issues (add an issue id to print it)
+  glitchtip <base_url>/<org>/issues/<id>  print one issue
+Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
+"""
+
 
 def die(msg, code=1):
     print(msg, file=sys.stderr)
@@ -190,6 +199,7 @@ def main():
 
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("url", nargs="?")
+    ap.add_argument("issue", nargs="?")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--limit", type=int, default=25)
     ap.add_argument("--status", default="unresolved")
@@ -200,12 +210,16 @@ def main():
         print(HELP)
         return
     if not args.url:
-        print(HELP, file=sys.stderr)
+        print(SHORT_HELP, file=sys.stderr)
         sys.exit(1)
 
     u = normalize(args.url)
     base = f"{u.scheme}://{u.netloc}"
     parts = [p for p in u.path.split("/") if p]
+    if args.issue:  # shortcut: <issues list url> <id>
+        if len(parts) != 2 or parts[1] != "issues":
+            die("An issue id can only follow an <base_url>/<org>/issues URL.")
+        parts.append(args.issue.lstrip("#"))
     url_params = urllib.parse.parse_qs(u.query)
 
     token = load_token(u.netloc)
@@ -221,7 +235,7 @@ def main():
     if not parts:
         orgs = paginate(base, "/api/0/organizations/", token, None, args.limit)
         if not orgs:
-            print(HELP, file=sys.stderr)
+            print(SHORT_HELP, file=sys.stderr)
             die("No organizations found for this key.")
         emit(orgs, [f"{o['slug']}\t{o.get('name', '')}\t{base}/{o['slug']}/projects" for o in orgs])
         return
@@ -253,7 +267,7 @@ def main():
         else:
             print(render_issue(base, org, issue, event, url_params.get("project", [])))
     else:
-        print(HELP, file=sys.stderr)
+        print(SHORT_HELP, file=sys.stderr)
         die(f"Unsupported URL path: {u.path}")
 
 
