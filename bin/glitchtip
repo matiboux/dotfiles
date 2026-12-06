@@ -5,6 +5,32 @@ Nothing is ever written to disk (except the stored API key, see `login`).
 Standard library only.
 """
 
+# Manual test checklist (no automated tests on purpose; run after touching the argument parsing).
+# Every line must behave as described. <h> = glitchtip.matiboux.com, issues list = "<id> <status> <n>x <project> <title>".
+#   glitchtip https://<h>                                    -> organizations
+#   glitchtip https://<h>/2gether/projects                   -> projects of 2gether
+#   glitchtip https://<h>/2gether/issues?project=6           -> unresolved issues of project 6
+#   glitchtip https://<h>/2gether/issues/178?project=6       -> issue 178, header has Organization + Event URL (?project=6)
+#   glitchtip <h> org 2gether project 6 issue 178            -> issue 178 (same header)
+#   glitchtip <h> org 2gether project 6 178                  -> issue 178
+#   glitchtip <h> 2gether 6 178                              -> issue 178
+#   glitchtip 2gether 6 178                                  -> issue 178
+#   glitchtip 2gether 6                                      -> issues of project 6 (a number after an org is a project)
+#   glitchtip 2gether                                        -> projects of 2gether
+#   glitchtip 2gether 2tamago-api                            -> issues of that project (slug)
+#   glitchtip 2gether #178 | 2gether issue 178               -> issue 178 (forced issue)
+#   glitchtip list 6 | project 6                             -> issues of project 6, org found by scanning your orgs
+#   glitchtip project 6 178                                  -> issue 178, header WITHOUT Organization/Event URL
+#   glitchtip 178                                            -> issue 178, same header
+# Errors (exit 1, message on stderr, never silent):
+#   glitchtip 6 178                                          -> "Ambiguous: issue 6 already given ..."
+#   glitchtip 2gether 144 | project nope                     -> "Unknown project ..."
+#   glitchtip 2gether issue 99999                            -> "Issue 99999 not found."
+#   glitchtip bogus-word extra-word                          -> "Unknown argument" + short usage
+#   glitchtip (no args)                                      -> short usage, exit 1; glitchtip -h -> full help, exit 0
+# Other: --json on each kind; --status all / --query; GLITCHTIP_ORG=2gether glitchtip projects;
+#   a project slug existing in two orgs -> "exists in several organizations"; empty list -> note on stderr, exit 0.
+
 import argparse
 import getpass
 import json
@@ -24,60 +50,49 @@ CONFIG_DIR = os.environ.get("GLITCHTIP_CONFIG_DIR") or os.path.join(
 HELP = f"""\
 Usage: glitchtip [<url>] [words...] [options]
 
-Give a GlitchTip web URL, short words, or both (words refine/override the URL):
+Print GlitchTip data (read-only). Pass a browser URL, short words, or a URL followed by words.
 
-  glitchtip <base_url>                    list organizations
-  glitchtip <base_url>/<org>/projects     list projects of an organization
-  glitchtip <base_url>/<org>/issues       list issues (query args: project, environment, sort, query)
-  glitchtip <base_url>/<org>/issues/<id>  print one issue ("Copy for AI" format)
+From a browser URL (copy it from the address bar):
+  glitchtip https://host                          list organizations
+  glitchtip https://host/<org>/projects           list projects of an organization
+  glitchtip https://host/<org>/issues?project=6   list issues (query args: project, environment, sort, query)
+  glitchtip https://host/<org>/issues/178?project=6
+                                                  print issue 178 ("Copy for AI" format)
 
-Words (no <url>: host defaults to {DEFAULT_URL}; <org> defaults to $GLITCHTIP_ORG, else your only org):
-  org | orgs                  list organizations
-  <org>                       list the projects of organization <org>
-  <org> <p>                   list issues of project <p> (id or slug; repeatable)
-  <org> <p> <id>              print issue <id> (project kept in its "Event URL")
-  <org> issue <id>            print issue <id> (also: <org> #<id>)
-  <org> issues                list all issues of the organization
-  projects                    list projects (org from $GLITCHTIP_ORG / only org)
-  project <p> | list <p>      list issues of project <p> (org found from the project)
-  issue <id> | #<id> | <id>   print issue <id>
+With words (<host> may be omitted: defaults to {DEFAULT_URL}):
+  glitchtip <host> org <org> project 6 issue 178  print issue 178
+  glitchtip <host> org <org> project 6 178        same
+  glitchtip <host> <org> 6 178                    same
+  glitchtip <org> 6 178                           same, default host
+  glitchtip <org> 6                               list issues of project 6
+  glitchtip <org>                                 list projects of the organization
+  glitchtip org                                   list organizations
+  glitchtip list 6 | project 6                    list issues of project 6 (org found from the project)
+  glitchtip project 6 178                         print issue 178 (no org needed)
+  glitchtip 178                                   print issue 178 (no org needed)
 
-A bare number is an issue, except right after an org or `projects`, where it is
-a project: `<org> 6` lists project 6, `<org> #178` or `<org> issue 178` prints issue 178.
-A URL can be followed by the same words, e.g. `<base_url>/<org>/issues 178` (issue) or `<base_url> <org> issues`.
-
-Examples:
-  glitchtip org
-  glitchtip matiboux
-  glitchtip matiboux 6
-  glitchtip matiboux 2tamago-api 178
-  glitchtip matiboux issue 178
-  glitchtip 178                                  (issue ids are global: no org needed)
-  glitchtip list 6
-  glitchtip https://host/org/issues?project=6 178
-  glitchtip https://host matiboux issues --status all
-
-Where:
-  <base_url>  your GlitchTip instance (https:// is optional)
-  <org>       organization slug, the first path segment in the web UI URL
-  <id>        issue number, as in <base_url>/<org>/issues/<id>
-
-Issues list query args (as in the web UI URL; project can be repeated):
-  ?project=5&project=6&environment=prod&sort=-last_seen&query=is:resolved
-
-Tip: copy a URL straight from the browser address bar.
+Rules:
+  * Words: org|orgs, projects, project|list <p>, issues, issue <id>. Anything else is an <org> slug.
+  * A project <p> is an id or a slug. Right after an <org> or `projects`, a number is a project.
+    Anywhere else a number is an issue: `<org> #178` and `<org> issue 178` force an issue.
+  * Two bare issue numbers (e.g. `6 178`) is an error: write `project 6 178` or `<org> 6 178`.
+  * Without <org>, `projects` and `issues` use $GLITCHTIP_ORG, else your only organization.
+  * Issue ids are global: printing one needs no org. Its "Organization" and "Event URL" lines
+    are only shown when an org is known (given, in the URL, or $GLITCHTIP_ORG).
+  * Unknown project: error, exit 1. Empty list: note on stderr, exit 0.
 
 Options:
   --json        print the raw API JSON instead of the text rendering
   --limit N     max items for lists (default 25)
   --status S    issues list: unresolved (default), resolved, ignored or all
   --query Q     issues list: raw GlitchTip search query (overrides --status)
+  -h, --help    this help
 
 Authentication (API key = GlitchTip auth token with the "event:read" scope,
 created in Profile > Auth Tokens). The key is never printed and never passed as an argument:
-  glitchtip login [<base_url>]     prompt for the key (hidden) and store it for that host
-  glitchtip logout [<base_url>]    forget the stored key
-Key lookup order: $GLITCHTIP_API_KEY, $GLITCHTIP_API_KEY_FILE, {CONFIG_DIR}/<host of base_url>
+  glitchtip login [<host>]     prompt for the key (hidden) and store it for that host
+  glitchtip logout [<host>]    forget the stored key
+Key lookup order: $GLITCHTIP_API_KEY, $GLITCHTIP_API_KEY_FILE, {CONFIG_DIR}/<host>
 Override the directory with $GLITCHTIP_CONFIG_DIR (e.g. a read-only mount in a devcontainer).
 """
 
@@ -88,6 +103,7 @@ Usage: glitchtip [<url>] [words...] [options]
   glitchtip <org> <project>            list issues of a project (id or slug)
   glitchtip <org> <project> <id>       print one issue
   glitchtip <org> issue <id>           same (also: <org> #<id>)
+  glitchtip 178                        print issue 178 (no org needed)
   glitchtip <url> [<id>]               list or print what a browser URL points to
 <org> may be omitted if $GLITCHTIP_ORG is set or you only have one.
 Auth: glitchtip login [<base_url>] | logout.  Full help: glitchtip -h
