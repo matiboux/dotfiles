@@ -34,10 +34,11 @@ Give a GlitchTip web URL, short words, or both (words refine/override the URL):
 Words (no <url>: host defaults to {DEFAULT_URL}, org to $GLITCHTIP_ORG or your only org):
   org | orgs                  list organizations
   <org>                       organization slug: list its projects (then add more words)
+  <org> <p>                   a number after an org / projects is a project, not an issue
   projects                    list projects
   project <p> | list <p>      list issues of project <p> (id or slug; repeatable)
   issues                      list issues
-  issue <id> | <id> | #<id>   print one issue (a bare number means issue)
+  issue <id> | <id> | #<id>   print one issue (a bare number is an issue, unless it follows an org)
   project <p> <id>            print issue <id> (project kept in its "Event URL")
 
 Examples:
@@ -289,7 +290,11 @@ def main():
             else:
                 mode = "issues"
         elif w.lstrip("#").isdigit():
-            issue_id, mode = w.lstrip("#"), "issue"
+            if mode == "projects" and not w.startswith("#"):  # <org> 6, projects 6: a project
+                projects.append(w)
+                mode = "issues"
+            else:
+                issue_id, mode = w.lstrip("#"), "issue"
         elif org is None:  # any other word is an organization slug
             org = words[i]
             if mode == "orgs":
