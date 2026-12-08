@@ -109,11 +109,27 @@ setup_claude_project() {
 	scp_src="$1"
 	case "$scp_src" in /*) ;; *) return 0 ;; esac
 	scp_real="$(cd "$scp_src" 2>/dev/null && pwd -P)" || return 0
-	scp_dir="${CLAUDE_HOST_DIR}/projects/$(path_key "$scp_real")"
+	scp_key="$(path_key "$scp_real")"
+	scp_wkey="$(path_key "$WORKSPACE_TARGET")"
+	scp_dir="${CLAUDE_HOST_DIR}/projects/${scp_key}"
+	# A bind mount follows its source dir: if it is renamed/removed while the
+	# container runs, the mount goes stale (empty, sessions silently lost).
+	if [ ! -d "$scp_dir" ]; then
+		echo "docker-devcontainer-wrapper: new Claude project dir $scp_dir" >&2
+		echo "  (if '$scp_real' was renamed, move the old projects/<old key> dir there, then restart the container)" >&2
+	fi
 	# Create as the user, otherwise docker would create a root-owned dir
 	mkdir -p "$scp_dir" || return 0
 	fix_owner "$scp_dir"
-	add_volume "${scp_dir}:${CLAUDE_CONTAINER_DIR}/projects/$(path_key "$WORKSPACE_TARGET")"
+	# The container sees a per-project projects/ (not the host's, which holds
+	# every project's transcripts): a private dir with the project's own
+	# sessions overlaid at -workdir. Other keys written by Claude (e.g. the
+	# -workdir--claude-worktrees-* ones) land in the private dir, not a shared one.
+	scp_view="${CLAUDE_HOST_DIR}/projects-container/${scp_key}"
+	mkdir -p "${scp_view}/${scp_wkey}" || return 0
+	fix_owner "$scp_view"
+	add_volume "${scp_view}:${CLAUDE_CONTAINER_DIR}/projects"
+	add_volume "${scp_dir}:${CLAUDE_CONTAINER_DIR}/projects/${scp_wkey}"
 	# Project profile (.claude/settings.local.json -> absolute store path)
 	mount_claude_profile "${scp_real}/.claude/settings.local.json"
 }
