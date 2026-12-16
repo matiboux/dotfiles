@@ -46,7 +46,8 @@ fi
 OUT_DIR="$(cd "$(dirname "$OUTPUT")" && pwd)"
 OUT_NAME="$(basename "$OUTPUT")"
 
-exec docker run --rm -u "$(id -u):$(id -g)" \
+# --entrypoint bypasses the image's s6 init, which fails when run as a non-root user
+exec docker run --rm -u "$(id -u):$(id -g)" --entrypoint ffmpeg \
 	-v "$IN_DIR:/in:ro" -v "$OUT_DIR:/out" \
 	linuxserver/ffmpeg \
 	-hide_banner -i "/in/$IN_NAME" -vn "$@" "/out/$OUT_NAME"

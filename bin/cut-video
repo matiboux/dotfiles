@@ -65,7 +65,8 @@ mkdir "$TMP_DIR"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
 ff() {
-	docker run --rm -u "$(id -u):$(id -g)" -v "$IN_DIR:/in:ro" -v "$OUT_DIR:/out" \
+	# --entrypoint bypasses the image's s6 init, which fails when run as a non-root user
+	docker run --rm -u "$(id -u):$(id -g)" --entrypoint ffmpeg -v "$IN_DIR:/in:ro" -v "$OUT_DIR:/out" \
 		linuxserver/ffmpeg -hide_banner -loglevel error -stats "$@"
 }
 
