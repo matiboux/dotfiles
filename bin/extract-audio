@@ -1,0 +1,52 @@
+#!/bin/sh
+# Extract the audio track from a video file using ffmpeg (via docker linuxserver/ffmpeg).
+# Usage: extract-audio <video> [output] [-- extra ffmpeg args]
+#   output defaults to <video basename>.<ext>; the extension picks the format (mp3, m4a, wav, flac, opus...).
+#   With no output given, the audio stream is copied as-is when possible (no re-encoding).
+set -eu
+
+usage() {
+	echo "Usage: $(basename "$0") <video> [output] [-- extra ffmpeg args]" >&2
+	exit 1
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in -h | --help) usage ;; esac
+
+INPUT="$1"
+shift
+
+[ -f "$INPUT" ] || { echo "Error: file not found: $INPUT" >&2; exit 1; }
+
+OUTPUT=""
+if [ $# -gt 0 ] && [ "$1" != "--" ]; then
+	OUTPUT="$1"
+	shift
+fi
+[ "${1:-}" = "--" ] && shift
+
+IN_DIR="$(cd "$(dirname "$INPUT")" && pwd)"
+IN_NAME="$(basename "$INPUT")"
+
+if [ -z "$OUTPUT" ]; then
+	# Pick the extension matching the source audio codec for a lossless copy
+	CODEC="$(docker run --rm --entrypoint ffprobe -v "$IN_DIR:/in:ro" linuxserver/ffmpeg \
+		-v error -select_streams a:0 -show_entries stream=codec_name -of default=nw=1:nk=1 "/in/$IN_NAME" | head -n1)"
+	[ -n "$CODEC" ] || { echo "Error: no audio stream found in $INPUT" >&2; exit 1; }
+	case "$CODEC" in
+		aac) EXT=m4a ;;
+		vorbis) EXT=ogg ;;
+		pcm_*) EXT=wav ;;
+		*) EXT="$CODEC" ;;
+	esac
+	OUTPUT="${INPUT%.*}.$EXT"
+	set -- -c:a copy "$@"
+fi
+
+OUT_DIR="$(cd "$(dirname "$OUTPUT")" && pwd)"
+OUT_NAME="$(basename "$OUTPUT")"
+
+exec docker run --rm -u "$(id -u):$(id -g)" \
+	-v "$IN_DIR:/in:ro" -v "$OUT_DIR:/out" \
+	linuxserver/ffmpeg \
+	-hide_banner -i "/in/$IN_NAME" -vn "$@" "/out/$OUT_NAME"
