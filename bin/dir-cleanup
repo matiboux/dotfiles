@@ -12,7 +12,8 @@
 # - venv: Python virtual environments (.venv, venv). Ticked by default.
 # - node: Node.js dependencies (node_modules). Ticked by default.
 # - pycache: Python bytecode caches (__pycache__). Ticked by default.
-# - caches: other caches (cache, .cache). Ticked by default.
+# - caches: other caches (cache, .cache). Unticked by default: such names are
+#   often real source directories.
 # - ipynb: Jupyter notebook checkpoints (.ipynb_checkpoints). Ticked by default.
 # - git: compact the git repositories (git gc). Unticked by default. It only
 #   rewrites the content of .git: working files, untracked files and ignored
@@ -159,7 +160,7 @@ task() {
 task venv default delete 'Python virtual environments' "${VENV_DIRS}"
 task node default delete 'Node.js dependencies' "${NODE_DIRS}"
 task pycache default delete 'Python bytecode caches' "${PYCACHE_DIRS}"
-task caches default delete 'Other caches' "${CACHES_DIRS}"
+task caches optional delete 'Other caches' "${CACHES_DIRS}"
 task ipynb default delete 'Jupyter notebook checkpoints' "${IPYNB_DIRS}"
 task git optional gc 'Git: compact repositories (git gc, working files untouched)' "${GIT_DIRS}"
 
@@ -553,10 +554,16 @@ for i in ${visible}; do
 				fi
 				;;
 			*)
-				if rm -rf -- "${d}"; then
+				# rm errors are hidden (thousands of lines for a root-owned tree):
+				# one line is shown instead, with what is left
+				if rm -rf -- "${d}" 2>/dev/null; then
 					freed=${before}
 				else
-					echo "   Failed to delete $(tilde "${d}")" >&2
+					left=$(dir_bytes "${d}")
+					freed=$(( before - left ))
+					[ "${freed}" -ge 0 ] || freed=0
+					task_freed=$((task_freed + freed))
+					echo "   Failed to delete $(tilde "${d}") ($(human_size "${left}") left, files not owned by you? try: sudo rm -rf -- '${d}')" >&2
 					task_failed=$((task_failed + 1))
 					continue
 				fi
