@@ -13,7 +13,8 @@
 #   unused packages, unused docker volumes...). Unticked by default.
 #
 # Once you confirm the menu, sudo is requested a single time (only if a selected
-# task needs it), and the selected tasks run unattended.
+# task needs it), and the selected tasks run unattended. Passwordless sudo is
+# detected and used without any prompt, also without a terminal.
 #
 # Options:
 # - -y, --yes: no menu, run all tasks, safe and sensitive.
@@ -441,21 +442,27 @@ cleanup() {
 	[ -z "${log_file}" ] || rm -f "${log_file}"
 }
 
-# Ask for sudo once, and keep it alive for the whole run
-if [ "${needs_root}" -eq 1 ] && [ "${sudo_ok}" -eq 0 ] && [ "${dry_run}" -eq 0 ] \
-	&& have sudo && [ "${interactive}" -eq 1 ]; then
-	echo 'Some selected tasks need root privileges.'
-	if sudo -v; then
+# Ask for sudo once, and keep it alive for the whole run.
+# Passwordless sudo needs neither a prompt nor a terminal.
+if [ "${needs_root}" -eq 1 ] && [ "${sudo_ok}" -eq 0 ] && [ "${dry_run}" -eq 0 ] && have sudo; then
+	if sudo -n true 2>/dev/null; then
 		sudo_ok=1
-		(
-			while sleep 50; do
-				sudo -n true 2>/dev/null || exit
-				kill -0 "$$" 2>/dev/null || exit
-			done
-		) &
-		keepalive_pid=$!
+	elif [ "${interactive}" -eq 1 ]; then
+		echo 'Some selected tasks need root privileges.'
+		if sudo -v; then
+			sudo_ok=1
+			(
+				while sleep 50; do
+					sudo -n true 2>/dev/null || exit
+					kill -0 "$$" 2>/dev/null || exit
+				done
+			) &
+			keepalive_pid=$!
+		else
+			echo '⚠️ No sudo access: tasks requiring root will be skipped.' >&2
+		fi
 	else
-		echo '⚠️ No sudo access: tasks requiring root will be skipped.' >&2
+		echo '⚠️ No sudo access without a password: tasks requiring root will be skipped.' >&2
 	fi
 fi
 
