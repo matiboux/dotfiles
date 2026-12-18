@@ -51,7 +51,7 @@ install_vscode_container_settings() {
 	if [ -z "${REMOTE_CONTAINERS:-}" ]; then
 		return 0
 	fi
-	source_file="${script_dir}/vscode/machine-settings.json"
+	source_file="${script_dir}/vscode/devcontainer-settings.json"
 	[ -f "${source_file}" ] || return 0
 	settings_dir="${HOME}/.vscode-server/data/Machine"
 	settings_file="${settings_dir}/settings.json"
