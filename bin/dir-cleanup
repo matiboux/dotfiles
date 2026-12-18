@@ -15,6 +15,9 @@
 # - caches: other caches (cache, .cache). Unticked by default: such names are
 #   often real source directories.
 # - ipynb: Jupyter notebook checkpoints (.ipynb_checkpoints). Ticked by default.
+# - vscode (!): node_modules inside the editor server and extension directories.
+#   Sensitive: unticked by default, and not selected by --all, only by --task vscode
+#   or the menu.
 # - git: compact the git repositories (git gc). Unticked by default. It only
 #   rewrites the content of .git: working files, untracked files and ignored
 #   files are never touched.
@@ -25,7 +28,8 @@
 # - A directory holding files tracked by git is never deleted.
 # - DIR itself, .git directories (and what is inside) and symbolic links are never deleted.
 # - Editor server and extension directories (.vscode-server, .vscode, .cursor...) are
-#   never searched: their node_modules are needed by the editor.
+#   never searched by the other tasks: their node_modules are needed by the editor.
+#   They only get their own task (vscode), flagged ! in the menu.
 # - Files that are not owned by you (e.g. created by a root container) are deleted
 #   with sudo: it is used passwordless when configured, else asked once.
 # - Names like "cache" or "venv" can also be real source directories: check the menu.
@@ -34,7 +38,7 @@
 #
 # Options:
 # - -y, --yes: no menu and no confirmation, run the selected tasks.
-# - -a, --all: select all the tasks, including the unticked ones.
+# - -a, --all: select all the tasks, including the unticked ones (except the sensitive ones).
 # - -t, --task KEY: select only these tasks (repeatable, or comma-separated).
 # - -d, --depth N: only search N levels below DIR.
 # - -n, --dry-run: list what would be done, delete nothing.
@@ -61,7 +65,7 @@ task_keys=' '
 
 usage() {
 	echo "Usage: ${0##*/} [-y|--yes] [-a|--all] [-t|--task KEY] [-d|--depth N] [-n|--dry-run] [-v|--verbose] [-h|--help] [DIR]"
-	echo 'Task keys: venv, node, pycache, caches, ipynb, git'
+	echo 'Task keys: venv, node, pycache, caches, ipynb, vscode, git'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -149,7 +153,8 @@ dir_bytes() {
 task_count=0
 
 # Register a task. Ticked-by-default tasks have the level "default", the others "optional".
-# Usage: task <key> <default|optional> <delete|gc> <label> <names>
+# Sensitive tasks are flagged ! and only selected by name.
+# Usage: task <key> <default|optional|sensitive> <delete|gc> <label> <names>
 task() {
 	task_count=$((task_count + 1))
 	eval "task_key_${task_count}=\$1"
@@ -168,6 +173,7 @@ task node default delete 'Node.js dependencies' "${NODE_DIRS}"
 task pycache default delete 'Python bytecode caches' "${PYCACHE_DIRS}"
 task caches optional delete 'Other caches' "${CACHES_DIRS}"
 task ipynb default delete 'Jupyter notebook checkpoints' "${IPYNB_DIRS}"
+task vscode sensitive delete 'Editor server dependencies (node_modules in .vscode-server, .cursor...), the editor needs them' ''
 task git optional gc 'Git: compact repositories (git gc, working files untouched)' "${GIT_DIRS}"
 
 # Reject unknown task keys
@@ -193,6 +199,17 @@ has_tracked_files() {
 	[ -n "$(git -C "${1%/*}" ls-files -- "${1##*/}" 2>/dev/null | head -n 1)" ]
 }
 
+# Print the find expression matching a list of directory names: ( -name a -o -name b )
+expr_of() {
+	printf '('
+	sep=''
+	for name in $1; do
+		printf ' %s-name %s' "${sep}" "${name}"
+		sep='-o '
+	done
+	printf ' )\n'
+}
+
 # Print the find expression matching all the task directory names:
 # ( -name a -o -name b ... )
 names_expr() {
@@ -209,15 +226,14 @@ names_expr() {
 	printf ' )\n'
 }
 
-# Print the find expression matching the protected directory names.
-protected_expr() {
-	printf '('
-	sep=''
-	for name in ${PROTECTED_DIRS}; do
-		printf ' %s-name %s' "${sep}" "${name}"
-		sep='-o '
+# Index of the task with a key.
+task_of_key() {
+	i=1
+	while [ "${i}" -le "${task_count}" ]; do
+		[ "$(get "task_key_${i}")" != "$1" ] || { echo "${i}"; return; }
+		i=$((i + 1))
 	done
-	printf ' )\n'
+	echo 0
 }
 
 # Index of the task owning a directory name (0 if none).
@@ -235,7 +251,8 @@ task_of() {
 depth_opt=''
 [ -z "${depth}" ] || depth_opt="-maxdepth ${depth}"
 expr=$(names_expr)
-protected=$(protected_expr)
+protected=$(expr_of "${PROTECTED_DIRS}")
+node_expr=$(expr_of "${NODE_DIRS}")
 
 echo "Searching in $(dir_name)..." >&2
 # Matching directories: stop at the first match (no search inside), links are ignored.
@@ -244,27 +261,49 @@ found=$(find "${dir}" ${depth_opt} -mindepth 1 -type d ${protected} -prune -o -t
 
 skipped_tracked=''
 skipped_count=0
+
+# Add a directory to a task, unless it holds files tracked by git.
+# Usage: register_item <task index> <dir>
+register_item() {
+	i=$1
+	d=$2
+	# Deleting tracked files would lose work: such directories are left alone
+	if [ "$(get "task_action_${i}")" = 'delete' ] && has_tracked_files "${d}"; then
+		skipped_tracked="${skipped_tracked}${d}
+"
+		skipped_count=$((skipped_count + 1))
+		return 0
+	fi
+	bytes=$(dir_bytes "${d}")
+	# No command substitution here: it would strip the newline ending the previous item
+	eval "items=\${task_items_${i}}"
+	items="${items}${d}
+"
+	eval "task_items_${i}=\${items}"
+	eval "task_found_${i}=$(( $(get "task_found_${i}") + 1 ))"
+	eval "task_bytes_${i}=$(( $(get "task_bytes_${i}") + bytes ))"
+}
+
 if [ -n "${found}" ]; then
 	while IFS= read -r d; do
 		i=$(task_of "${d##*/}")
 		[ "${i}" -gt 0 ] || continue
-		# Deleting tracked files would lose work: such directories are left alone
-		if [ "$(get "task_action_${i}")" = 'delete' ] && has_tracked_files "${d}"; then
-			skipped_tracked="${skipped_tracked}${d}
-"
-			skipped_count=$((skipped_count + 1))
-			continue
-		fi
-		bytes=$(dir_bytes "${d}")
-		# No command substitution here: it would strip the newline ending the previous item
-		eval "items=\${task_items_${i}}"
-		items="${items}${d}
-"
-		eval "task_items_${i}=\${items}"
-		eval "task_found_${i}=$(( $(get "task_found_${i}") + 1 ))"
-		eval "task_bytes_${i}=$(( $(get "task_bytes_${i}") + bytes ))"
+		register_item "${i}" "${d}"
 	done <<EOF
 ${found}
+EOF
+fi
+
+# The protected directories: only their node_modules are looked for, for the vscode task.
+vscode_task=$(task_of_key vscode)
+# shellcheck disable=SC2086
+pfound=$(find "${dir}" ${depth_opt} -mindepth 1 -type d ${protected} -prune \
+	-exec find {} -type d ${node_expr} -print -prune \; 2>/dev/null | sort)
+if [ -n "${pfound}" ]; then
+	while IFS= read -r d; do
+		register_item "${vscode_task}" "${d}"
+	done <<EOF
+${pfound}
 EOF
 fi
 
@@ -279,7 +318,7 @@ describe() {
 		*) unit='director' ;;
 	esac
 	label=$(get "task_label_$1")
-	[ "$(get "task_action_$1")" = 'gc' ] || label="${label} (${names})"
+	if [ "$(get "task_action_$1")" != 'gc' ] && [ -n "${names}" ]; then label="${label} (${names})"; fi
 	# Deleting frees the whole size, compacting only part of it: say it is the current size
 	size_note=''
 	[ "$(get "task_action_$1")" != 'gc' ] || size_note=' now'
@@ -313,7 +352,7 @@ fi
 select_tasks() {
 	for i in ${visible}; do
 		case "$1:$(get "task_level_${i}")" in
-			all:*|default:default) eval "task_sel_${i}=1" ;;
+			all:default|all:optional|default:default) eval "task_sel_${i}=1" ;;
 			*) eval "task_sel_${i}=0" ;;
 		esac
 	done
@@ -362,11 +401,13 @@ visible_count=$(echo "${visible}" | wc -w | tr -d ' ')
 
 # Task and label of each menu position, built once
 prepare_menu() {
-	menu_title="Directories to clean in $(dir_name)"
+	menu_title="Directories to clean in $(dir_name) (! = sensitive)"
 	pos=1
 	for i in ${visible}; do
 		eval "item_task_${pos}=${i}"
-		label="$(describe "${i}")"
+		flag='  '
+		[ "$(get "task_level_${i}")" != 'sensitive' ] || flag='! '
+		label="${flag}$(describe "${i}")"
 		eval "item_label_${pos}=\$label"
 		pos=$((pos + 1))
 	done
