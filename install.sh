@@ -44,10 +44,11 @@ install_binaries() {
 	done
 }
 
-# Devcontainers only: Machine settings override the synced user settings,
+# Devcontainers only (REMOTE_CONTAINERS is set by VS Code, not by plain
+# containers, SSH or WSL): Machine settings override the synced user settings,
 # so the host keeps its own values. Copy, or merge with jq (repo keys win).
 install_vscode_container_settings() {
-	if [ ! -f /.dockerenv ] && [ -z "${REMOTE_CONTAINERS:-}" ]; then
+	if [ -z "${REMOTE_CONTAINERS:-}" ]; then
 		return 0
 	fi
 	source_file="${script_dir}/vscode/machine-settings.json"
