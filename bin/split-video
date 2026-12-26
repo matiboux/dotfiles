@@ -1,0 +1,144 @@
+#!/bin/sh
+# Split a video into multiple files using ffmpeg (via docker linuxserver/ffmpeg), without re-encoding by default.
+#
+# Usage: split-video [-o dir] [-e] <video> <time>...
+#        split-video [-o dir] [-e] -d <length> <video>
+#   time    point where a new part starts. Times are SS, MM:SS or HH:MM:SS (decimals allowed).
+#   -d      split into parts of this length instead (same format as times)
+#   -o      output directory (default: next to the video)
+#   -e      re-encode instead of stream copy (frame-accurate splits, slower)
+#
+# Parts are named <video>.part01.<ext>, <video>.part02.<ext>, etc. Existing files are not overwritten.
+#
+# Examples:
+#   split-video movie.mp4 30:00               # two parts: before and after 30:00
+#   split-video movie.mp4 10:00 25:00 40:00   # four parts
+#   split-video -d 10:00 movie.mp4            # parts of 10 minutes
+#
+# Note: with stream copy, parts start on the first keyframe at or after the requested time,
+#       so splits may be late by a few seconds.
+set -eu
+
+usage() {
+	sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0" >&2
+	exit 1
+}
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+OUT_DIR=""
+ENCODE=0
+EVERY=""
+INPUT=""
+TIMES=""
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-h | --help) usage ;;
+		-o) [ $# -ge 2 ] || usage; OUT_DIR="$2"; shift ;;
+		-d) [ $# -ge 2 ] || usage; EVERY="$2"; shift ;;
+		-e) ENCODE=1 ;;
+		-*) die "unknown option: $1" ;;
+		*)
+			if [ -z "$INPUT" ]; then INPUT="$1"
+			else TIMES="$TIMES $1"
+			fi ;;
+	esac
+	shift
+done
+
+[ -n "$INPUT" ] || usage
+[ -n "$TIMES$EVERY" ] || usage
+[ -z "$TIMES" ] || [ -z "$EVERY" ] || die "give either split times or -d, not both"
+[ -f "$INPUT" ] || die "file not found: $INPUT"
+
+IN_DIR="$(cd "$(dirname "$INPUT")" && pwd)"
+IN_NAME="$(basename "$INPUT")"
+OUT_DIR="${OUT_DIR:-$IN_DIR}"
+[ -d "$OUT_DIR" ] || die "directory not found: $OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+case "$IN_NAME" in
+	*.*) BASE="${IN_NAME%.*}"; EXT="${IN_NAME##*.}" ;;
+	*) BASE="$IN_NAME"; EXT="mkv" ;;
+esac
+
+TMP_NAME=".split-video.$$"
+TMP_DIR="$OUT_DIR/$TMP_NAME"
+mkdir "$TMP_DIR"
+trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+
+DURATION="$(docker run --rm --entrypoint ffprobe -v "$IN_DIR:/in:ro" linuxserver/ffmpeg \
+	-v error -show_entries format=duration -of default=nw=1:nk=1 "/in/$IN_NAME" | head -n1)"
+[ -n "$DURATION" ] || die "could not read the duration of $INPUT"
+
+# Turn the arguments into a sorted, comma-separated list of split points in seconds
+POINTS="$(awk -v times="$TIMES" -v every="$EVERY" -v dur="$DURATION" '
+	function fail(msg) { print "Error: " msg > "/dev/stderr"; failed = 1; exit 1 }
+	function secs(t,   n, p, i, s) {
+		n = split(t, p, ":"); s = 0
+		if (n < 1 || n > 3) fail("invalid time: " t)
+		for (i = 1; i <= n; i++) {
+			if (p[i] !~ /^[0-9]+(\.[0-9]*)?$/) fail("invalid time: " t)
+			s = s * 60 + p[i]
+		}
+		return s
+	}
+	BEGIN {
+		n = 0
+		if (every != "") {
+			len = secs(every)
+			if (len < 1) fail("length must be at least 1 second")
+			if (len >= dur) fail("length " every " is not shorter than the video")
+			# ignore a trailing part shorter than 1 second
+			for (s = len; dur - s >= 1; s += len) P[++n] = s
+			if (n == 0) fail("nothing to split")
+		} else {
+			count = split(times, T, " ")
+			for (i = 1; i <= count; i++) {
+				s = secs(T[i])
+				if (s <= 0 || s >= dur) fail("time is outside the video: " T[i])
+				P[++n] = s
+			}
+		}
+		# sort (insertion sort), then drop duplicates
+		for (i = 2; i <= n; i++) for (j = i; j > 1 && P[j-1] > P[j]; j--) {
+			t = P[j]; P[j] = P[j-1]; P[j-1] = t
+		}
+		out = sprintf("%.3f", P[1])
+		for (i = 2; i <= n; i++) if (P[i] > P[i-1]) out = out "," sprintf("%.3f", P[i])
+		print out
+	}')" || exit 1
+
+EXPECTED="$(echo "$POINTS" | awk -F, '{ print NF + 1 }')"
+
+if [ "$ENCODE" -eq 0 ]; then
+	set -- -c copy
+else
+	set -- -force_key_frames "$POINTS"
+fi
+
+echo "Splitting into $EXPECTED parts at (seconds): $POINTS" >&2
+# --entrypoint bypasses the image's s6 init, which fails when run as a non-root user
+docker run --rm -u "$(id -u):$(id -g)" --entrypoint ffmpeg -v "$IN_DIR:/in:ro" -v "$OUT_DIR:/out" \
+	linuxserver/ffmpeg -hide_banner -loglevel error -stats -i "/in/$IN_NAME" -map 0 "$@" \
+	-f segment -segment_times "$POINTS" -segment_time_delta 0.05 -segment_start_number 1 \
+	-reset_timestamps 1 "/out/$TMP_NAME/%04d"".$EXT"
+
+# Check every destination before moving anything
+COUNT=0
+for PART in "$TMP_DIR"/*; do
+	COUNT=$((COUNT + 1))
+	DEST="$OUT_DIR/$BASE.part$(printf '%02d' "$COUNT").$EXT"
+	[ ! -e "$DEST" ] || die "file already exists: $DEST"
+done
+
+i=0
+for PART in "$TMP_DIR"/*; do
+	i=$((i + 1))
+	DEST="$OUT_DIR/$BASE.part$(printf '%02d' "$i").$EXT"
+	mv "$PART" "$DEST"
+	echo "Created: $DEST" >&2
+done
+
+[ "$COUNT" -eq "$EXPECTED" ] ||
+	echo "Warning: got $COUNT parts instead of $EXPECTED, no keyframe after some split points (use -e)" >&2
