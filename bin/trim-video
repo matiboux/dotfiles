@@ -1,17 +1,17 @@
 #!/bin/sh
-# Cut segments OUT of a video using ffmpeg (via docker linuxserver/ffmpeg), without re-encoding by default.
+# Trim segments out of a video using ffmpeg (via docker linuxserver/ffmpeg), without re-encoding by default.
 #
-# Usage: cut-video [-o output] [-e] <video> <range>...
+# Usage: trim-video [-o output] [-e] <video> <range>...
 #   range   START-END of a part to REMOVE. Times are SS, MM:SS or HH:MM:SS (decimals allowed).
 #           Empty START = beginning of the video, empty END = end of the video.
-#   -o      output file (default: <video>.cut.<ext>)
+#   -o      output file (default: <video>.trim.<ext>)
 #   -e      re-encode instead of stream copy (frame-accurate cuts, slower)
 #
 # Examples:
-#   cut-video movie.mp4 -1:30              # remove the intro (0 -> 1:30)
-#   cut-video movie.mp4 55:00-             # remove everything after 55:00
-#   cut-video movie.mp4 10:00-12:30        # remove a segment in the middle
-#   cut-video movie.mp4 -1:30 10:00-12:30 55:00-   # all of the above at once
+#   trim-video movie.mp4 -1:30              # remove the intro (0 -> 1:30)
+#   trim-video movie.mp4 55:00-             # remove everything after 55:00
+#   trim-video movie.mp4 10:00-12:30        # remove a segment in the middle
+#   trim-video movie.mp4 -1:30 10:00-12:30 55:00-   # all of the above at once
 #
 # Note: with stream copy, cuts snap to the nearest keyframes, so they may be off by a few seconds.
 set -eu
@@ -49,7 +49,7 @@ done
 [ -f "$INPUT" ] || die "file not found: $INPUT"
 
 if [ -z "$OUTPUT" ]; then
-	case "$INPUT" in *.*) OUTPUT="${INPUT%.*}.cut.${INPUT##*.}" ;; *) OUTPUT="$INPUT.cut" ;; esac
+	case "$INPUT" in *.*) OUTPUT="${INPUT%.*}.trim.${INPUT##*.}" ;; *) OUTPUT="$INPUT.trim" ;; esac
 fi
 
 IN_DIR="$(cd "$(dirname "$INPUT")" && pwd)"
@@ -59,7 +59,7 @@ OUT_NAME="$(basename "$OUTPUT")"
 EXT="${OUT_NAME##*.}"
 [ "$EXT" != "$OUT_NAME" ] || EXT="mkv"
 
-TMP_NAME=".cut-video.$$"
+TMP_NAME=".trim-video.$$"
 TMP_DIR="$OUT_DIR/$TMP_NAME"
 mkdir "$TMP_DIR"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
