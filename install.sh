@@ -33,14 +33,20 @@ install_dotfiles() {
 	done
 }
 
-# bin/* -> ~/.local/bin
+# bin/* -> ~/.local/bin/dotfiles (always overwritten), symlinked from
+# ~/.local/bin. Anything else found under those names is backed up first.
 install_binaries() {
 	bin_dir="${HOME}/.local/bin"
-	mkdir -p "${bin_dir}"
+	managed_dir="${bin_dir}/dotfiles"
+	mkdir -p "${managed_dir}"
 	for src in "${script_dir}"/bin/*; do
 		name="${src##*/}"
-		backup_if_different "${bin_dir}/${name}" "${src}"
-		install -m 755 "${src}" "${bin_dir}/${name}"
+		link="${bin_dir}/${name}"
+		if [ "$(readlink "${link}" || true)" != "dotfiles/${name}" ]; then
+			backup_if_different "${link}" "${src}"
+		fi
+		install -m 755 "${src}" "${managed_dir}/${name}"
+		ln -sfn "dotfiles/${name}" "${link}"
 	done
 }
 
