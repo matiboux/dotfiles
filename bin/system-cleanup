@@ -166,11 +166,39 @@ select_tasks() {
 
 docker_ready() { have docker && docker info >/dev/null 2>&1; }
 
-linux_tasks() {
-	docker_ready && task safe 'Docker: delete unused images, containers, networks and build cache' \
+# Delete the unused volumes of a kind, which "docker volume prune" keeps as they
+# have a name. Docker-in-Docker volumes are the ones of dev containers.
+# Usage: delete_unused_volumes <dind|named>
+delete_unused_volumes() {
+	volumes="$(docker volume ls -q --filter dangling=true)" || return 1
+	dind='(^|_)dind-var-lib-(docker|containerd)-'
+	case "$1" in
+		dind) volumes="$(printf '%s\n' "${volumes}" | grep -E "${dind}" || true)" ;;
+		# Anonymous volumes are named with 64 hexadecimal characters
+		named) volumes="$(printf '%s\n' "${volumes}" | grep -Ev "${dind}|^[0-9a-f]{64}\$" || true)" ;;
+		*) return 1 ;;
+	esac
+	failed=0
+	for volume in ${volumes}; do
+		docker volume rm "${volume}" || failed=1
+	done
+	return "${failed}"
+}
+
+docker_tasks() {
+	docker_ready || return 0
+	task safe 'Docker: delete unused images, containers, networks and build cache' \
 		docker system prune -f -a
-	docker_ready && task sensitive 'Docker: delete unused volumes (may hold data)' \
+	task sensitive 'Docker: delete unused anonymous volumes (may hold data)' \
 		docker volume prune -f
+	task sensitive 'Docker: delete unused Docker-in-Docker volumes (may hold data)' \
+		delete_unused_volumes dind
+	task sensitive 'Docker: delete other unused named volumes (may hold data)' \
+		delete_unused_volumes named
+}
+
+linux_tasks() {
+	docker_tasks
 
 	have apt-get && task safe 'APT: delete downloaded package files' as_root apt-get clean
 	have apt-get && task sensitive 'APT: delete unused packages' as_root apt-get autoremove -y
@@ -194,10 +222,7 @@ linux_tasks() {
 }
 
 macos_tasks() {
-	docker_ready && task safe 'Docker: delete unused images, containers, networks and build cache' \
-		docker system prune -f -a
-	docker_ready && task sensitive 'Docker: delete unused volumes (may hold data)' \
-		docker volume prune -f
+	docker_tasks
 
 	have brew && task safe 'Homebrew: delete old versions and cache' brew cleanup --prune=all -s
 	have npm && task safe 'npm: delete cache' npm cache clean --force
